@@ -86,8 +86,26 @@ namespace MouseAndKeyCounter
             }
             catch { }
 
+            if (_config.IsPinnedToTaskbar)
+            {
+                // Native taskbar item mode: transparent background, zero border, arrow cursor, and docked
+                OverlayPill.Background = (Brush)new BrushConverter().ConvertFromString("#01000000");
+                OverlayPill.BorderThickness = new Thickness(0);
+                OverlayPill.CornerRadius = new CornerRadius(0);
+                OverlayPill.Cursor = Cursors.Arrow;
+                DockToTaskbar();
+            }
+            else
+            {
+                // Floating widget mode
+                OverlayPill.Background = (Brush)new BrushConverter().ConvertFromString("#E614161B");
+                OverlayPill.BorderBrush = (Brush)new BrushConverter().ConvertFromString("#333742");
+                OverlayPill.BorderThickness = new Thickness(1);
+                OverlayPill.CornerRadius = new CornerRadius(6);
+                OverlayPill.Cursor = _config.IsLocked ? Cursors.Arrow : Cursors.SizeAll;
+            }
+
             MenuLock.Header = _config.IsLocked ? "Unlock Position" : "Lock Position";
-            OverlayPill.Cursor = _config.IsLocked ? Cursors.Arrow : Cursors.SizeAll;
 
             Visibility = _config.ShowOverlay ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -124,15 +142,18 @@ namespace MouseAndKeyCounter
                     {
                         IntPtr trayHwnd = FindWindowEx(taskbarHwnd, IntPtr.Zero, "TrayNotifyWnd", null);
                         RECT trayRect;
+                        double tbHeight = tbRect.Bottom - tbRect.Top;
+                        this.Height = Math.Max(28, tbHeight - 2);
+
                         if (trayHwnd != IntPtr.Zero && GetWindowRect(trayHwnd, out trayRect))
                         {
-                            Left = Math.Max(0, trayRect.Left - ActualWidth - 10);
-                            Top = Math.Max(0, tbRect.Top + ((tbRect.Bottom - tbRect.Top - ActualHeight) / 2));
+                            Left = Math.Max(0, trayRect.Left - ActualWidth - 6);
+                            Top = tbRect.Top + ((tbHeight - ActualHeight) / 2);
                         }
                         else
                         {
-                            Left = Math.Max(0, tbRect.Right - ActualWidth - 160);
-                            Top = Math.Max(0, tbRect.Top + ((tbRect.Bottom - tbRect.Top - ActualHeight) / 2));
+                            Left = Math.Max(0, tbRect.Right - ActualWidth - 140);
+                            Top = tbRect.Top + ((tbHeight - ActualHeight) / 2);
                         }
                         SavePosition();
                         return;
@@ -149,7 +170,7 @@ namespace MouseAndKeyCounter
 
         private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
-            if (!_config.IsLocked && e.ButtonState == MouseButtonState.Pressed)
+            if (!_config.IsPinnedToTaskbar && !_config.IsLocked && e.ButtonState == MouseButtonState.Pressed)
             {
                 DragMove();
                 SavePosition();

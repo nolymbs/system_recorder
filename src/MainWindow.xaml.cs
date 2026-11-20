@@ -85,6 +85,7 @@ namespace MouseAndKeyCounter
             RefreshMkBoxes();
             RefreshNetworkBoxes();
             RefreshActiveProgramsUi();
+            RefreshTrafficSummaryCards();
 
             Closing += MainWindow_Closing;
             _isInitializing = false;
@@ -582,6 +583,67 @@ namespace MouseAndKeyCounter
                 NetworkMonitorService.FormatSpeed(_networkService.CurrentDownloadSpeed));
 
             RefreshNetworkAppsList();
+            RefreshTrafficSummaryCards();
+        }
+
+        private void RefreshTrafficSummaryCards()
+        {
+            if (_stats == null) return;
+            DayStat today = _stats.GetOrCreateToday();
+
+            // 1. Today
+            long todayDl = today.DownloadBytes;
+            long todayUl = today.UploadBytes;
+            long todayTot = todayDl + todayUl;
+
+            if (TxtTrafficTodayTotal != null) TxtTrafficTodayTotal.Text = NetworkMonitorService.FormatBytes(todayTot);
+            if (TxtTrafficTodayDl != null) TxtTrafficTodayDl.Text = string.Format("↓ {0}", NetworkMonitorService.FormatBytes(todayDl));
+            if (TxtTrafficTodayUl != null) TxtTrafficTodayUl.Text = string.Format("↑ {0}", NetworkMonitorService.FormatBytes(todayUl));
+
+            // 2. This Month & 3. This Year
+            string monthPrefix = DateTime.Today.ToString("yyyy-MM");
+            string yearPrefix = DateTime.Today.ToString("yyyy");
+
+            long monthDl = 0;
+            long monthUl = 0;
+            long yearDl = 0;
+            long yearUl = 0;
+
+            foreach (var kv in _stats.DailyHistory)
+            {
+                string dateStr = kv.Key;
+                DayStat s = kv.Value;
+                if (s == null) continue;
+
+                if (dateStr.StartsWith(yearPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    yearDl += s.DownloadBytes;
+                    yearUl += s.UploadBytes;
+
+                    if (dateStr.StartsWith(monthPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        monthDl += s.DownloadBytes;
+                        monthUl += s.UploadBytes;
+                    }
+                }
+            }
+
+            if (TxtTrafficMonthTotal != null) TxtTrafficMonthTotal.Text = NetworkMonitorService.FormatBytes(monthDl + monthUl);
+            if (TxtTrafficMonthDl != null) TxtTrafficMonthDl.Text = string.Format("↓ {0}", NetworkMonitorService.FormatBytes(monthDl));
+            if (TxtTrafficMonthUl != null) TxtTrafficMonthUl.Text = string.Format("↑ {0}", NetworkMonitorService.FormatBytes(monthUl));
+
+            if (TxtTrafficYearTotal != null) TxtTrafficYearTotal.Text = NetworkMonitorService.FormatBytes(yearDl + yearUl);
+            if (TxtTrafficYearDl != null) TxtTrafficYearDl.Text = string.Format("↓ {0}", NetworkMonitorService.FormatBytes(yearDl));
+            if (TxtTrafficYearUl != null) TxtTrafficYearUl.Text = string.Format("↑ {0}", NetworkMonitorService.FormatBytes(yearUl));
+
+            // 4. All-time Total
+            long allDl = _stats.AllTimeDownloadBytes;
+            long allUl = _stats.AllTimeUploadBytes;
+            long allTot = allDl + allUl;
+
+            if (TxtTrafficAllTimeTotal != null) TxtTrafficAllTimeTotal.Text = NetworkMonitorService.FormatBytes(allTot);
+            if (TxtTrafficAllTimeDl != null) TxtTrafficAllTimeDl.Text = string.Format("↓ {0}", NetworkMonitorService.FormatBytes(allDl));
+            if (TxtTrafficAllTimeUl != null) TxtTrafficAllTimeUl.Text = string.Format("↑ {0}", NetworkMonitorService.FormatBytes(allUl));
         }
 
         private Border CreateBarTrack(string brushResource, double fillHeight, double rightMargin, double width = 5.0)
@@ -617,15 +679,18 @@ namespace MouseAndKeyCounter
         {
             DayStat today = _stats.GetOrCreateToday();
 
-            // 1. Top 5 programs for today
+            // 1. Top 10 programs for today
             PnlTop5Apps.Children.Clear();
             var sortedToday = new List<KeyValuePair<string, long>>(today.AppDurations);
             sortedToday.Sort((a, b) => b.Value.CompareTo(a.Value));
 
             long maxSecs = sortedToday.Count > 0 ? sortedToday[0].Value : 1;
-            int countTop = Math.Min(5, sortedToday.Count);
+            int countTop = Math.Min(10, sortedToday.Count);
 
-            string[] barColors = new string[] { "#35caa4", "#38bdf8", "#a855f7", "#f59e0b", "#ec4899" };
+            string[] barColors = new string[] {
+                "#35caa4", "#38bdf8", "#a855f7", "#f59e0b", "#ec4899",
+                "#10b981", "#6366f1", "#f97316", "#06b6d4", "#e11d48"
+            };
 
             if (countTop == 0)
             {
@@ -792,6 +857,7 @@ namespace MouseAndKeyCounter
             var o = _stats.Overlay;
 
             ChkEnableOverlay.IsChecked = o.ShowOverlay;
+            if (ChkPinToTaskbar != null) ChkPinToTaskbar.IsChecked = o.IsPinnedToTaskbar;
             ChkShowCpu.IsChecked = o.ShowCpu;
             ChkShowRam.IsChecked = o.ShowRam;
             ChkShowUpload.IsChecked = o.ShowUpload;
@@ -800,10 +866,7 @@ namespace MouseAndKeyCounter
             SliderFontSize.Value = o.FontSize;
             TxtFontSizeLabel.Text = string.Format("{0:F0} pt", o.FontSize);
 
-            TxtColorCpu.Text = o.ColorCpu;
-            TxtColorRam.Text = o.ColorRam;
-            TxtColorUpload.Text = o.ColorUpload;
-            TxtColorDownload.Text = o.ColorDownload;
+            UpdateColorChipsUi();
 
             BtnLockOverlay.Content = o.IsLocked ? "Unlock Position" : "Lock Position";
         }
@@ -815,6 +878,7 @@ namespace MouseAndKeyCounter
             var o = _stats.Overlay;
 
             o.ShowOverlay = ChkEnableOverlay.IsChecked == true;
+            if (ChkPinToTaskbar != null) o.IsPinnedToTaskbar = ChkPinToTaskbar.IsChecked == true;
             o.ShowCpu = ChkShowCpu.IsChecked == true;
             o.ShowRam = ChkShowRam.IsChecked == true;
             o.ShowUpload = ChkShowUpload.IsChecked == true;
@@ -845,16 +909,170 @@ namespace MouseAndKeyCounter
             if (_overlayWindow != null) _overlayWindow.ApplyConfig();
         }
 
-        private void ColorSettingChanged(object sender, TextChangedEventArgs e)
+        private void UpdateColorChipsUi()
         {
-            if (_isInitializing || _stats == null || _stats.Overlay == null) return;
-            if (TxtColorCpu != null) _stats.Overlay.ColorCpu = TxtColorCpu.Text.Trim();
-            if (TxtColorRam != null) _stats.Overlay.ColorRam = TxtColorRam.Text.Trim();
-            if (TxtColorUpload != null) _stats.Overlay.ColorUpload = TxtColorUpload.Text.Trim();
-            if (TxtColorDownload != null) _stats.Overlay.ColorDownload = TxtColorDownload.Text.Trim();
+            if (_stats == null || _stats.Overlay == null) return;
+            try
+            {
+                BrushConverter bc = new BrushConverter();
+                if (RectColorCpu != null && !string.IsNullOrEmpty(_stats.Overlay.ColorCpu))
+                    RectColorCpu.Background = (Brush)bc.ConvertFromString(_stats.Overlay.ColorCpu);
+                if (RectColorRam != null && !string.IsNullOrEmpty(_stats.Overlay.ColorRam))
+                    RectColorRam.Background = (Brush)bc.ConvertFromString(_stats.Overlay.ColorRam);
+                if (RectColorUpload != null && !string.IsNullOrEmpty(_stats.Overlay.ColorUpload))
+                    RectColorUpload.Background = (Brush)bc.ConvertFromString(_stats.Overlay.ColorUpload);
+                if (RectColorDownload != null && !string.IsNullOrEmpty(_stats.Overlay.ColorDownload))
+                    RectColorDownload.Background = (Brush)bc.ConvertFromString(_stats.Overlay.ColorDownload);
+            }
+            catch { }
+        }
 
-            _isDirty = true;
-            if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+        private string ShowColorPickerDialog(string currentHex)
+        {
+            try
+            {
+                using (Forms.ColorDialog cd = new Forms.ColorDialog())
+                {
+                    cd.AllowFullOpen = true;
+                    cd.FullOpen = true;
+                    cd.AnyColor = true;
+                    if (!string.IsNullOrEmpty(currentHex))
+                    {
+                        try
+                        {
+                            System.Drawing.Color c = System.Drawing.ColorTranslator.FromHtml(currentHex);
+                            cd.Color = c;
+                        }
+                        catch { }
+                    }
+
+                    if (cd.ShowDialog() == Forms.DialogResult.OK)
+                    {
+                        return string.Format("#{0:X2}{1:X2}{2:X2}", cd.Color.R, cd.Color.G, cd.Color.B);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("ColorDialog error: " + ex.Message);
+            }
+            return null;
+        }
+
+        private void PickCpuColor()
+        {
+            if (_stats == null || _stats.Overlay == null) return;
+            string hex = ShowColorPickerDialog(_stats.Overlay.ColorCpu);
+            if (!string.IsNullOrEmpty(hex))
+            {
+                _stats.Overlay.ColorCpu = hex;
+                _isDirty = true;
+                UpdateColorChipsUi();
+                if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+            }
+        }
+
+        private void PickColorCpu_Click(object sender, RoutedEventArgs e) { PickCpuColor(); }
+        private void PickColorCpu_Click(object sender, MouseButtonEventArgs e) { PickCpuColor(); }
+
+        private void QuickColorCpu_Click(object sender, RoutedEventArgs e)
+        {
+            if (_stats == null || _stats.Overlay == null) return;
+            var btn = sender as Button;
+            if (btn != null && btn.Tag != null)
+            {
+                _stats.Overlay.ColorCpu = btn.Tag.ToString();
+                _isDirty = true;
+                UpdateColorChipsUi();
+                if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+            }
+        }
+
+        private void PickRamColor()
+        {
+            if (_stats == null || _stats.Overlay == null) return;
+            string hex = ShowColorPickerDialog(_stats.Overlay.ColorRam);
+            if (!string.IsNullOrEmpty(hex))
+            {
+                _stats.Overlay.ColorRam = hex;
+                _isDirty = true;
+                UpdateColorChipsUi();
+                if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+            }
+        }
+
+        private void PickColorRam_Click(object sender, RoutedEventArgs e) { PickRamColor(); }
+        private void PickColorRam_Click(object sender, MouseButtonEventArgs e) { PickRamColor(); }
+
+        private void QuickColorRam_Click(object sender, RoutedEventArgs e)
+        {
+            if (_stats == null || _stats.Overlay == null) return;
+            var btn = sender as Button;
+            if (btn != null && btn.Tag != null)
+            {
+                _stats.Overlay.ColorRam = btn.Tag.ToString();
+                _isDirty = true;
+                UpdateColorChipsUi();
+                if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+            }
+        }
+
+        private void PickUploadColor()
+        {
+            if (_stats == null || _stats.Overlay == null) return;
+            string hex = ShowColorPickerDialog(_stats.Overlay.ColorUpload);
+            if (!string.IsNullOrEmpty(hex))
+            {
+                _stats.Overlay.ColorUpload = hex;
+                _isDirty = true;
+                UpdateColorChipsUi();
+                if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+            }
+        }
+
+        private void PickColorUpload_Click(object sender, RoutedEventArgs e) { PickUploadColor(); }
+        private void PickColorUpload_Click(object sender, MouseButtonEventArgs e) { PickUploadColor(); }
+
+        private void QuickColorUpload_Click(object sender, RoutedEventArgs e)
+        {
+            if (_stats == null || _stats.Overlay == null) return;
+            var btn = sender as Button;
+            if (btn != null && btn.Tag != null)
+            {
+                _stats.Overlay.ColorUpload = btn.Tag.ToString();
+                _isDirty = true;
+                UpdateColorChipsUi();
+                if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+            }
+        }
+
+        private void PickDownloadColor()
+        {
+            if (_stats == null || _stats.Overlay == null) return;
+            string hex = ShowColorPickerDialog(_stats.Overlay.ColorDownload);
+            if (!string.IsNullOrEmpty(hex))
+            {
+                _stats.Overlay.ColorDownload = hex;
+                _isDirty = true;
+                UpdateColorChipsUi();
+                if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+            }
+        }
+
+        private void PickColorDownload_Click(object sender, RoutedEventArgs e) { PickDownloadColor(); }
+        private void PickColorDownload_Click(object sender, MouseButtonEventArgs e) { PickDownloadColor(); }
+
+        private void QuickColorDownload_Click(object sender, RoutedEventArgs e)
+        {
+            if (_stats == null || _stats.Overlay == null) return;
+            var btn = sender as Button;
+            if (btn != null && btn.Tag != null)
+            {
+                _stats.Overlay.ColorDownload = btn.Tag.ToString();
+                _isDirty = true;
+                UpdateColorChipsUi();
+                if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+            }
         }
 
         private void BtnDockOverlay_Click(object sender, RoutedEventArgs e)
@@ -894,8 +1112,7 @@ namespace MouseAndKeyCounter
 
         private static string FormatDistance(double meters)
         {
-            if (meters < 1000) return string.Format("{0:F0} m", meters);
-            return string.Format("{0:F2} km", meters / 1000.0);
+            return string.Format("{0:N1} m", meters);
         }
 
         // ================= TRAY & WINDOW LIFECYCLE =================

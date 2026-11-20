@@ -19,6 +19,7 @@ namespace MouseAndKeyCounter.Models
         public double OverlayX { get; set; }
         public double OverlayY { get; set; }
         public bool IsLocked { get; set; }
+        public bool IsPinnedToTaskbar { get; set; }
 
         public OverlayConfig()
         {
@@ -36,6 +37,7 @@ namespace MouseAndKeyCounter.Models
             OverlayX = -1;
             OverlayY = -1;
             IsLocked = false;
+            IsPinnedToTaskbar = true;
         }
     }
 

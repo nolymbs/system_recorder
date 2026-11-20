@@ -331,12 +331,12 @@
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
-                        <!-- Top 5 Active Programs Section -->
+                        <!-- Top 10 Active Programs Section -->
                         <Border Grid.Row="0" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="16,12" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="TOP 5 ACTIVE WINDOW PROGRAMS (TODAY)" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="0,0,0,10"/>
+                                <TextBlock Text="TOP 10 ACTIVE WINDOW PROGRAMS (TODAY)" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="0,0,0,10"/>
                                 <StackPanel x:Name="PnlTop5Apps">
-                                    <!-- 5 Program Bars populated programmatically -->
+                                    <!-- Program Bars populated programmatically -->
                                 </StackPanel>
                             </StackPanel>
                         </Border>
@@ -373,6 +373,8 @@
                             <RowDefinition Height="Auto"/>
                             <!-- Legend -->
                             <RowDefinition Height="Auto"/>
+                            <!-- 4 Summary Cards: Today, This Month, This Year, All-Time Total -->
+                            <RowDefinition Height="Auto"/>
                             <!-- Top Network Consumers -->
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
@@ -398,7 +400,7 @@
                         </Grid>
 
                         <!-- NETWORK LEGEND -->
-                        <WrapPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,14" VerticalAlignment="Center">
+                        <WrapPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,12" VerticalAlignment="Center">
                             <Rectangle Width="7" Height="7" RadiusX="2" RadiusY="2" Fill="{StaticResource BrushDownload}" Margin="0,0,4,0"/>
                             <TextBlock Text="download" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,12,0"/>
 
@@ -409,8 +411,58 @@
                             <TextBlock Text="total transfer" FontSize="11" Foreground="{StaticResource TextMutedBrush}"/>
                         </WrapPanel>
 
+                        <!-- 4 TRAFFIC CARDS: TODAY, THIS MONTH, THIS YEAR, TOTAL -->
+                        <Grid Grid.Row="3" Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Card 1: Today -->
+                            <Border Grid.Column="0" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,6,0">
+                                <StackPanel>
+                                    <TextBlock Text="TODAY" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource BrushDownload}" Margin="0,0,0,4"/>
+                                    <TextBlock x:Name="TxtTrafficTodayTotal" Text="0 B" FontSize="15" FontWeight="Bold" Foreground="White" Margin="0,0,0,4"/>
+                                    <TextBlock x:Name="TxtTrafficTodayDl" Text="↓ 0 B" FontSize="11" Foreground="{StaticResource BrushDownload}"/>
+                                    <TextBlock x:Name="TxtTrafficTodayUl" Text="↑ 0 B" FontSize="11" Foreground="{StaticResource BrushUpload}"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Card 2: This Month -->
+                            <Border Grid.Column="1" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="3,0,3,0">
+                                <StackPanel>
+                                    <TextBlock Text="THIS MONTH" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource BrushKeysAlpha}" Margin="0,0,0,4"/>
+                                    <TextBlock x:Name="TxtTrafficMonthTotal" Text="0 B" FontSize="15" FontWeight="Bold" Foreground="White" Margin="0,0,0,4"/>
+                                    <TextBlock x:Name="TxtTrafficMonthDl" Text="↓ 0 B" FontSize="11" Foreground="{StaticResource BrushDownload}"/>
+                                    <TextBlock x:Name="TxtTrafficMonthUl" Text="↑ 0 B" FontSize="11" Foreground="{StaticResource BrushUpload}"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Card 3: This Year -->
+                            <Border Grid.Column="2" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="3,0,3,0">
+                                <StackPanel>
+                                    <TextBlock Text="THIS YEAR" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource BrushUptime}" Margin="0,0,0,4"/>
+                                    <TextBlock x:Name="TxtTrafficYearTotal" Text="0 B" FontSize="15" FontWeight="Bold" Foreground="White" Margin="0,0,0,4"/>
+                                    <TextBlock x:Name="TxtTrafficYearDl" Text="↓ 0 B" FontSize="11" Foreground="{StaticResource BrushDownload}"/>
+                                    <TextBlock x:Name="TxtTrafficYearUl" Text="↑ 0 B" FontSize="11" Foreground="{StaticResource BrushUpload}"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Card 4: All-Time Total -->
+                            <Border Grid.Column="3" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="6,0,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="TOTAL" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource BrushUpload}" Margin="0,0,0,4"/>
+                                    <TextBlock x:Name="TxtTrafficAllTimeTotal" Text="0 B" FontSize="15" FontWeight="Bold" Foreground="White" Margin="0,0,0,4"/>
+                                    <TextBlock x:Name="TxtTrafficAllTimeDl" Text="↓ 0 B" FontSize="11" Foreground="{StaticResource BrushDownload}"/>
+                                    <TextBlock x:Name="TxtTrafficAllTimeUl" Text="↑ 0 B" FontSize="11" Foreground="{StaticResource BrushUpload}"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
                         <!-- TOP BANDWIDTH USING PROGRAMS (FOREGROUND & BACKGROUND) -->
-                        <Border Grid.Row="3" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Border Grid.Row="4" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
@@ -432,12 +484,15 @@
                     <Grid x:Name="ViewOverlaySettings" Grid.Row="1" Visibility="Collapsed">
                         <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="20">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                <StackPanel MaxWidth="600" HorizontalAlignment="Left">
+                                <StackPanel MaxWidth="620" HorizontalAlignment="Left">
                                     <TextBlock Text="TASKBAR SPEED &amp; HARDWARE MONITOR OVERLAY" FontSize="13" FontWeight="Bold" Foreground="White" Margin="0,0,0,6"/>
-                                    <TextBlock Text="Floating widget docked to your Windows taskbar showing real-time speeds, CPU &amp; RAM." FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,16"/>
+                                    <TextBlock Text="Real-time upload &amp; download speeds, CPU% and RAM% displayed directly on your Windows taskbar." FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,16"/>
 
-                                    <!-- Main Toggle -->
-                                    <CheckBox x:Name="ChkEnableOverlay" Content="Enable Taskbar Speed &amp; Hardware Overlay" FontSize="13" Foreground="White" FontWeight="SemiBold" IsChecked="True" Margin="0,0,0,16" Click="OverlaySettingChanged"/>
+                                    <!-- Main Toggles -->
+                                    <WrapPanel Margin="0,0,0,16">
+                                        <CheckBox x:Name="ChkEnableOverlay" Content="Enable Taskbar Speed &amp; Hardware Overlay" FontSize="13" Foreground="White" FontWeight="SemiBold" IsChecked="True" Margin="0,0,24,8" Click="OverlaySettingChanged"/>
+                                        <CheckBox x:Name="ChkPinToTaskbar" Content="Pin directly into Taskbar (Native item mode, not floating)" FontSize="12.5" Foreground="{StaticResource BrushKeysAlpha}" FontWeight="SemiBold" IsChecked="True" Margin="0,0,0,8" Click="OverlaySettingChanged"/>
+                                    </WrapPanel>
 
                                     <Border Height="1" Background="{StaticResource BorderBrush}" Margin="0,0,0,16"/>
 
@@ -479,35 +534,93 @@
                                         </StackPanel>
                                     </Grid>
 
-                                    <!-- Color Customization -->
-                                    <TextBlock Text="COLOR CUSTOMIZATION (HEX CODES)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="0,0,0,10"/>
-                                    <Grid Margin="0,0,0,20">
+                                    <!-- Color Customization (Interactive Color Wheel) -->
+                                    <TextBlock Text="COLOR WHEEL &amp; PALETTE CUSTOMIZATION" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="0,0,0,12"/>
+
+                                    <!-- CPU Color Row -->
+                                    <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="130"/>
+                                            <ColumnDefinition Width="28"/>
+                                            <ColumnDefinition Width="135"/>
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="CPU Usage Color:" Foreground="White" FontSize="12" VerticalAlignment="Center"/>
+                                        <Border x:Name="RectColorCpu" Grid.Column="1" Width="22" Height="22" CornerRadius="4" Background="#38bdf8" BorderBrush="#555" BorderThickness="1" Cursor="Hand" MouseLeftButtonDown="PickColorCpu_Click"/>
+                                        <Button Grid.Column="2" Content="🎨 Color Wheel..." Margin="8,0,0,0" Height="26" Padding="8,0" Background="#24272f" Foreground="White" Style="{StaticResource IconButton}" Click="PickColorCpu_Click"/>
+                                        <WrapPanel Grid.Column="3" Margin="8,0,0,0" VerticalAlignment="Center">
+                                            <Button Width="18" Height="18" Margin="2" Background="#38bdf8" Tag="#38bdf8" Style="{StaticResource IconButton}" Click="QuickColorCpu_Click" ToolTip="Sky Blue"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#35caa4" Tag="#35caa4" Style="{StaticResource IconButton}" Click="QuickColorCpu_Click" ToolTip="Cyan"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#a855f7" Tag="#a855f7" Style="{StaticResource IconButton}" Click="QuickColorCpu_Click" ToolTip="Purple"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#f59e0b" Tag="#f59e0b" Style="{StaticResource IconButton}" Click="QuickColorCpu_Click" ToolTip="Amber"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#22c55e" Tag="#22c55e" Style="{StaticResource IconButton}" Click="QuickColorCpu_Click" ToolTip="Green"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#ef4444" Tag="#ef4444" Style="{StaticResource IconButton}" Click="QuickColorCpu_Click" ToolTip="Red"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#ffffff" Tag="#ffffff" Style="{StaticResource IconButton}" Click="QuickColorCpu_Click" ToolTip="White"/>
+                                        </WrapPanel>
+                                    </Grid>
 
-                                        <StackPanel Grid.Column="0" Margin="0,0,6,0">
-                                            <TextBlock Text="CPU Color" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,4"/>
-                                            <TextBox x:Name="TxtColorCpu" Text="#38bdf8" Height="26" Background="#141518" Foreground="White" BorderBrush="#333742" Padding="4,2" TextChanged="ColorSettingChanged"/>
-                                        </StackPanel>
+                                    <!-- RAM Color Row -->
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="130"/>
+                                            <ColumnDefinition Width="28"/>
+                                            <ColumnDefinition Width="135"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="RAM Usage Color:" Foreground="White" FontSize="12" VerticalAlignment="Center"/>
+                                        <Border x:Name="RectColorRam" Grid.Column="1" Width="22" Height="22" CornerRadius="4" Background="#a855f7" BorderBrush="#555" BorderThickness="1" Cursor="Hand" MouseLeftButtonDown="PickColorRam_Click"/>
+                                        <Button Grid.Column="2" Content="🎨 Color Wheel..." Margin="8,0,0,0" Height="26" Padding="8,0" Background="#24272f" Foreground="White" Style="{StaticResource IconButton}" Click="PickColorRam_Click"/>
+                                        <WrapPanel Grid.Column="3" Margin="8,0,0,0" VerticalAlignment="Center">
+                                            <Button Width="18" Height="18" Margin="2" Background="#a855f7" Tag="#a855f7" Style="{StaticResource IconButton}" Click="QuickColorRam_Click" ToolTip="Purple"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#38bdf8" Tag="#38bdf8" Style="{StaticResource IconButton}" Click="QuickColorRam_Click" ToolTip="Sky Blue"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#35caa4" Tag="#35caa4" Style="{StaticResource IconButton}" Click="QuickColorRam_Click" ToolTip="Cyan"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#f59e0b" Tag="#f59e0b" Style="{StaticResource IconButton}" Click="QuickColorRam_Click" ToolTip="Amber"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#22c55e" Tag="#22c55e" Style="{StaticResource IconButton}" Click="QuickColorRam_Click" ToolTip="Green"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#ec4899" Tag="#ec4899" Style="{StaticResource IconButton}" Click="QuickColorRam_Click" ToolTip="Pink"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#ffffff" Tag="#ffffff" Style="{StaticResource IconButton}" Click="QuickColorRam_Click" ToolTip="White"/>
+                                        </WrapPanel>
+                                    </Grid>
 
-                                        <StackPanel Grid.Column="1" Margin="3,0,3,0">
-                                            <TextBlock Text="RAM Color" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,4"/>
-                                            <TextBox x:Name="TxtColorRam" Text="#a855f7" Height="26" Background="#141518" Foreground="White" BorderBrush="#333742" Padding="4,2" TextChanged="ColorSettingChanged"/>
-                                        </StackPanel>
+                                    <!-- Upload Speed Color Row -->
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="130"/>
+                                            <ColumnDefinition Width="28"/>
+                                            <ColumnDefinition Width="135"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Upload (↑) Color:" Foreground="White" FontSize="12" VerticalAlignment="Center"/>
+                                        <Border x:Name="RectColorUpload" Grid.Column="1" Width="22" Height="22" CornerRadius="4" Background="#38bdf8" BorderBrush="#555" BorderThickness="1" Cursor="Hand" MouseLeftButtonDown="PickColorUpload_Click"/>
+                                        <Button Grid.Column="2" Content="🎨 Color Wheel..." Margin="8,0,0,0" Height="26" Padding="8,0" Background="#24272f" Foreground="White" Style="{StaticResource IconButton}" Click="PickColorUpload_Click"/>
+                                        <WrapPanel Grid.Column="3" Margin="8,0,0,0" VerticalAlignment="Center">
+                                            <Button Width="18" Height="18" Margin="2" Background="#38bdf8" Tag="#38bdf8" Style="{StaticResource IconButton}" Click="QuickColorUpload_Click" ToolTip="Sky Blue"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#35caa4" Tag="#35caa4" Style="{StaticResource IconButton}" Click="QuickColorUpload_Click" ToolTip="Cyan"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#a855f7" Tag="#a855f7" Style="{StaticResource IconButton}" Click="QuickColorUpload_Click" ToolTip="Purple"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#f59e0b" Tag="#f59e0b" Style="{StaticResource IconButton}" Click="QuickColorUpload_Click" ToolTip="Amber"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#22c55e" Tag="#22c55e" Style="{StaticResource IconButton}" Click="QuickColorUpload_Click" ToolTip="Green"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#ffffff" Tag="#ffffff" Style="{StaticResource IconButton}" Click="QuickColorUpload_Click" ToolTip="White"/>
+                                        </WrapPanel>
+                                    </Grid>
 
-                                        <StackPanel Grid.Column="2" Margin="3,0,3,0">
-                                            <TextBlock Text="Upload Color" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,4"/>
-                                            <TextBox x:Name="TxtColorUpload" Text="#38bdf8" Height="26" Background="#141518" Foreground="White" BorderBrush="#333742" Padding="4,2" TextChanged="ColorSettingChanged"/>
-                                        </StackPanel>
-
-                                        <StackPanel Grid.Column="3" Margin="6,0,0,0">
-                                            <TextBlock Text="Download Color" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,4"/>
-                                            <TextBox x:Name="TxtColorDownload" Text="#f59e0b" Height="26" Background="#141518" Foreground="White" BorderBrush="#333742" Padding="4,2" TextChanged="ColorSettingChanged"/>
-                                        </StackPanel>
+                                    <!-- Download Speed Color Row -->
+                                    <Grid Margin="0,0,0,18">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="130"/>
+                                            <ColumnDefinition Width="28"/>
+                                            <ColumnDefinition Width="135"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Download (↓) Color:" Foreground="White" FontSize="12" VerticalAlignment="Center"/>
+                                        <Border x:Name="RectColorDownload" Grid.Column="1" Width="22" Height="22" CornerRadius="4" Background="#f59e0b" BorderBrush="#555" BorderThickness="1" Cursor="Hand" MouseLeftButtonDown="PickColorDownload_Click"/>
+                                        <Button Grid.Column="2" Content="🎨 Color Wheel..." Margin="8,0,0,0" Height="26" Padding="8,0" Background="#24272f" Foreground="White" Style="{StaticResource IconButton}" Click="PickColorDownload_Click"/>
+                                        <WrapPanel Grid.Column="3" Margin="8,0,0,0" VerticalAlignment="Center">
+                                            <Button Width="18" Height="18" Margin="2" Background="#f59e0b" Tag="#f59e0b" Style="{StaticResource IconButton}" Click="QuickColorDownload_Click" ToolTip="Amber"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#38bdf8" Tag="#38bdf8" Style="{StaticResource IconButton}" Click="QuickColorDownload_Click" ToolTip="Sky Blue"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#35caa4" Tag="#35caa4" Style="{StaticResource IconButton}" Click="QuickColorDownload_Click" ToolTip="Cyan"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#a855f7" Tag="#a855f7" Style="{StaticResource IconButton}" Click="QuickColorDownload_Click" ToolTip="Purple"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#22c55e" Tag="#22c55e" Style="{StaticResource IconButton}" Click="QuickColorDownload_Click" ToolTip="Green"/>
+                                            <Button Width="18" Height="18" Margin="2" Background="#ffffff" Tag="#ffffff" Style="{StaticResource IconButton}" Click="QuickColorDownload_Click" ToolTip="White"/>
+                                        </WrapPanel>
                                     </Grid>
 
                                     <!-- Actions -->
