@@ -9,7 +9,8 @@
         Background="Transparent"
         ResizeMode="CanResizeWithGrip"
         ShowInTaskbar="True"
-        Topmost="False">
+        Topmost="False"
+        Icon="pack://application:,,,/Resources/app.ico">
 
     <Window.Resources>
         <!-- Color Palette -->
@@ -469,7 +470,7 @@
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
 
-                                <TextBlock Grid.Row="0" Text="DATA TRANSFER BY APPLICATION (BACKGROUND &amp; FOREGROUND PROCESSES)" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="0,0,0,10"/>
+                                <TextBlock Grid.Row="0" Text="INTERNET DATA TRANSFER BY APPLICATION (INTERNET TRAFFIC ONLY · EXCLUDES DISK I/O)" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="0,0,0,10"/>
 
                                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
                                     <StackPanel x:Name="PnlNetworkAppsList">
@@ -516,7 +517,7 @@
 
                                         <StackPanel Grid.Column="0">
                                             <TextBlock Text="Font Family" FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,4"/>
-                                            <ComboBox x:Name="CmbFontFamily" Height="28" Background="#141518" Foreground="White" SelectionChanged="CmbFontFamily_SelectionChanged">
+                                            <ComboBox x:Name="CmbFontFamily" Height="28" Background="#141518" Foreground="White">
                                                 <ComboBoxItem Content="Segoe UI" IsSelected="True"/>
                                                 <ComboBoxItem Content="Consolas"/>
                                                 <ComboBoxItem Content="Arial"/>
@@ -528,7 +529,7 @@
                                         <StackPanel Grid.Column="2">
                                             <TextBlock Text="Font Size" FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,4"/>
                                             <Grid>
-                                                <Slider x:Name="SliderFontSize" Minimum="8" Maximum="16" Value="10" SmallChange="0.5" ValueChanged="SliderFontSize_ValueChanged" VerticalAlignment="Center"/>
+                                                <Slider x:Name="SliderFontSize" Minimum="8" Maximum="16" Value="10" SmallChange="0.5" VerticalAlignment="Center"/>
                                                 <TextBlock x:Name="TxtFontSizeLabel" Text="10 pt" Foreground="White" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                             </Grid>
                                         </StackPanel>

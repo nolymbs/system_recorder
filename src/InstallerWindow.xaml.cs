@@ -1,7 +1,9 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Interop;
 using MouseAndKeyCounter.Services;
 using Forms = System.Windows.Forms;
 
@@ -9,6 +11,13 @@ namespace MouseAndKeyCounter
 {
     public partial class InstallerWindow : Window
     {
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        private const uint WM_SETICON = 0x0080;
+        private const int ICON_SMALL = 0;
+        private const int ICON_BIG = 1;
+
         public InstallerWindow()
         {
             try
@@ -22,18 +31,36 @@ namespace MouseAndKeyCounter
 
             try
             {
-                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-                string icoPath = Path.Combine(baseDir, "Resources", "app.ico");
-                if (File.Exists(icoPath))
-                {
-                    this.Icon = new System.Windows.Media.Imaging.BitmapImage(new Uri(icoPath, UriKind.Absolute));
-                }
+                this.Icon = System.Windows.Media.Imaging.BitmapFrame.Create(
+                    new Uri("pack://application:,,,/Resources/app.ico", UriKind.RelativeOrAbsolute));
             }
             catch { }
 
             try
             {
                 TxtInstallPath.Text = InstallService.GetDefaultInstallDirectory();
+            }
+            catch { }
+        }
+
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    var sri = Application.GetResourceStream(new Uri("pack://application:,,,/Resources/app.ico"));
+                    if (sri != null && sri.Stream != null)
+                    {
+                        using (var ico = new System.Drawing.Icon(sri.Stream))
+                        {
+                            SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_BIG, ico.Handle);
+                            SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_SMALL, ico.Handle);
+                        }
+                    }
+                }
             }
             catch { }
         }

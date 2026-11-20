@@ -77,21 +77,22 @@ Download directly from the repository:
 
 ---
 
-### 7. 🌐 Network Data Usage & Bandwidth Tracker
-- Tracks cumulative network transfer across all active non-loopback network interfaces:
+### 7. 🌐 True Internet Data Transfer (Excludes Local Disk I/O)
+- Tracks cumulative Internet data transfer across active Internet network interfaces (excluding local disk read/write, loopback, and virtual VMware/WSL adapters):
   - ⬇️ **Download**
   - ⬆️ **Upload**
   - 🔄 **Total Data**
 - **4 Dedicated Summary Cards**: Real-time traffic cards for **Today**, **This Month**, **This Year**, and **All-Time Total**.
 - **9-Card Daily Network Chart**: 3-bar comparative chart across the last 7 days + **MIN** + **MAX**.
-- **Per-Process Network I/O Sampling**: Measures per-process I/O deltas to identify which foreground or background applications consume the most download and upload bandwidth.
+- **Per-Process Internet Traffic Attribution**: Uses Win32 IP Helper APIs to identify active communicating Internet sockets (TCP/UDP) and attribute network bandwidth exclusively to active communicating processes — local file copies, VLC playing local media, and SSD benchmarks are never counted as network data!
 
 ---
 
 ### 8. 🛡️ Privacy First & Low Overhead
 - Stores **only aggregated counters and elapsed times** — *never* records keystroke contents, typed passwords, or visited URLs.
-- High-efficiency Win32 kernel hooks (`GetSystemTimes`, `GlobalMemoryStatusEx`, `GetTickCount64`, `GetProcessIoCounters`) consume negligible CPU (<0.2%) and minimal memory.
+- High-efficiency Win32 kernel hooks and APIs (`GetSystemTimes`, `GlobalMemoryStatusEx`, `GetTickCount64`, `GetExtendedTcpTable`) consume negligible CPU (<0.2%) and minimal memory.
 - Silent startup support (`--minimized`) starts monitoring immediately on Windows boot without requiring manual opening.
+- Native Taskbar Icon: Registers an explicit AppUserModelID and delivers `WM_SETICON` to ensure the crisp application icon is always displayed in the Windows taskbar.
 
 ---
 

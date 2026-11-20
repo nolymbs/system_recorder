@@ -25,6 +25,9 @@ namespace MouseAndKeyCounter
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
+        [DllImport("shell32.dll", SetLastError = true)]
+        private static extern void SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string AppID);
+
         private const int SW_RESTORE = 9;
 
         static App()
@@ -64,6 +67,12 @@ namespace MouseAndKeyCounter
 
         protected override void OnStartup(StartupEventArgs e)
         {
+            try
+            {
+                SetCurrentProcessExplicitAppUserModelID("Nolymbs.SystemRecorder");
+            }
+            catch { }
+
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             base.OnStartup(e);
 

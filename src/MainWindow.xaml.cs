@@ -2,10 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using MouseAndKeyCounter.Models;
 using MouseAndKeyCounter.Services;
@@ -36,6 +39,40 @@ namespace MouseAndKeyCounter
         private string _pendingResetType = null;
         private readonly bool _startMinimized;
 
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        private const uint WM_SETICON = 0x0080;
+        private const int ICON_SMALL = 0;
+        private const int ICON_BIG = 1;
+
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            ApplyTaskbarIcon();
+        }
+
+        private void ApplyTaskbarIcon()
+        {
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    var sri = Application.GetResourceStream(new Uri("pack://application:,,,/Resources/app.ico"));
+                    if (sri != null && sri.Stream != null)
+                    {
+                        using (var ico = new System.Drawing.Icon(sri.Stream))
+                        {
+                            SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_BIG, ico.Handle);
+                            SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_SMALL, ico.Handle);
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
         public MainWindow() : this(false)
         {
         }
@@ -44,6 +81,12 @@ namespace MouseAndKeyCounter
         {
             _isInitializing = true;
             _startMinimized = startMinimized;
+
+            try
+            {
+                this.Icon = BitmapFrame.Create(new Uri("pack://application:,,,/Resources/app.ico", UriKind.RelativeOrAbsolute));
+            }
+            catch { }
 
             _storageService = new StorageService();
             _stats = _storageService.Load();
@@ -197,7 +240,7 @@ namespace MouseAndKeyCounter
                 _stats.AllTimeAppDurations[activeApp] += 1;
             }
 
-            // 3. Network Monitoring & Speed Calculation
+            // 3. Network Monitoring & Speed Calculation (INTERNET TRAFFIC ONLY · NO DISK I/O)
             NetworkDelta netDelta = _networkService.UpdateNetworkStats();
             long deltaRx = netDelta.DeltaRx;
             long deltaTx = netDelta.DeltaTx;
@@ -208,25 +251,32 @@ namespace MouseAndKeyCounter
                 _stats.AllTimeDownloadBytes += deltaRx;
                 _stats.AllTimeUploadBytes += deltaTx;
 
-                // Attribute per-process I/O to active or top programs
-                Dictionary<string, ProcessNetUsage> procDeltas = _networkService.SampleProcessIoDeltas();
+                // Attribute Internet traffic to active communicating processes (EXCLUDES DISK I/O)
+                string activeProc = _activeWindowService != null ? _activeWindowService.CurrentActiveProgram : null;
+                Dictionary<string, ProcessNetUsage> procDeltas = _networkService.SampleProcessInternetUsage(deltaRx, deltaTx, activeProc);
                 foreach (KeyValuePair<string, ProcessNetUsage> kvp in procDeltas)
                 {
                     string pName = kvp.Key;
-                    long r = kvp.Value.ReadBytes;
-                    long w = kvp.Value.WriteBytes;
+                    long r = kvp.Value.ReadBytes;  // Internet download bytes
+                    long w = kvp.Value.WriteBytes; // Internet upload bytes
 
-                    if (!today.AppDownloads.ContainsKey(pName)) today.AppDownloads[pName] = 0;
-                    today.AppDownloads[pName] += r;
+                    if (r > 0)
+                    {
+                        if (!today.AppDownloads.ContainsKey(pName)) today.AppDownloads[pName] = 0;
+                        today.AppDownloads[pName] += r;
 
-                    if (!today.AppUploads.ContainsKey(pName)) today.AppUploads[pName] = 0;
-                    today.AppUploads[pName] += w;
+                        if (!_stats.AllTimeAppDownloads.ContainsKey(pName)) _stats.AllTimeAppDownloads[pName] = 0;
+                        _stats.AllTimeAppDownloads[pName] += r;
+                    }
 
-                    if (!_stats.AllTimeAppDownloads.ContainsKey(pName)) _stats.AllTimeAppDownloads[pName] = 0;
-                    _stats.AllTimeAppDownloads[pName] += r;
+                    if (w > 0)
+                    {
+                        if (!today.AppUploads.ContainsKey(pName)) today.AppUploads[pName] = 0;
+                        today.AppUploads[pName] += w;
 
-                    if (!_stats.AllTimeAppUploads.ContainsKey(pName)) _stats.AllTimeAppUploads[pName] = 0;
-                    _stats.AllTimeAppUploads[pName] += w;
+                        if (!_stats.AllTimeAppUploads.ContainsKey(pName)) _stats.AllTimeAppUploads[pName] = 0;
+                        _stats.AllTimeAppUploads[pName] += w;
+                    }
                 }
             }
 
@@ -814,7 +864,7 @@ namespace MouseAndKeyCounter
 
             if (appList.Count == 0)
             {
-                PnlNetworkAppsList.Children.Add(new TextBlock { Text = "No per-process network I/O activity sampled yet.", Foreground = (SolidColorBrush)FindResource("TextMutedBrush"), FontSize = 12 });
+                PnlNetworkAppsList.Children.Add(new TextBlock { Text = "No per-process Internet data transfer recorded yet.", Foreground = (SolidColorBrush)FindResource("TextMutedBrush"), FontSize = 12 });
                 return;
             }
 
@@ -856,19 +906,50 @@ namespace MouseAndKeyCounter
             if (_stats.Overlay == null) _stats.Overlay = new OverlayConfig();
             var o = _stats.Overlay;
 
-            ChkEnableOverlay.IsChecked = o.ShowOverlay;
+            if (ChkEnableOverlay != null) ChkEnableOverlay.IsChecked = o.ShowOverlay;
             if (ChkPinToTaskbar != null) ChkPinToTaskbar.IsChecked = o.IsPinnedToTaskbar;
-            ChkShowCpu.IsChecked = o.ShowCpu;
-            ChkShowRam.IsChecked = o.ShowRam;
-            ChkShowUpload.IsChecked = o.ShowUpload;
-            ChkShowDownload.IsChecked = o.ShowDownload;
+            if (ChkShowCpu != null) ChkShowCpu.IsChecked = o.ShowCpu;
+            if (ChkShowRam != null) ChkShowRam.IsChecked = o.ShowRam;
+            if (ChkShowUpload != null) ChkShowUpload.IsChecked = o.ShowUpload;
+            if (ChkShowDownload != null) ChkShowDownload.IsChecked = o.ShowDownload;
 
-            SliderFontSize.Value = o.FontSize;
-            TxtFontSizeLabel.Text = string.Format("{0:F0} pt", o.FontSize);
+            if (CmbFontFamily != null)
+            {
+                CmbFontFamily.SelectionChanged -= CmbFontFamily_SelectionChanged;
+                if (!string.IsNullOrEmpty(o.FontFamily))
+                {
+                    foreach (var it in CmbFontFamily.Items)
+                    {
+                        ComboBoxItem cbi = it as ComboBoxItem;
+                        if (cbi != null && cbi.Content != null &&
+                            string.Equals(cbi.Content.ToString(), o.FontFamily, StringComparison.OrdinalIgnoreCase))
+                        {
+                            cbi.IsSelected = true;
+                            break;
+                        }
+                    }
+                }
+                CmbFontFamily.SelectionChanged += CmbFontFamily_SelectionChanged;
+            }
+
+            if (SliderFontSize != null)
+            {
+                SliderFontSize.ValueChanged -= SliderFontSize_ValueChanged;
+                SliderFontSize.Value = o.FontSize > 0 ? o.FontSize : 10;
+                SliderFontSize.ValueChanged += SliderFontSize_ValueChanged;
+            }
+
+            if (TxtFontSizeLabel != null)
+            {
+                TxtFontSizeLabel.Text = string.Format("{0:F0} pt", o.FontSize > 0 ? o.FontSize : 10);
+            }
 
             UpdateColorChipsUi();
 
-            BtnLockOverlay.Content = o.IsLocked ? "Unlock Position" : "Lock Position";
+            if (BtnLockOverlay != null)
+            {
+                BtnLockOverlay.Content = o.IsLocked ? "Unlock Position" : "Lock Position";
+            }
         }
 
         private void OverlaySettingChanged(object sender, RoutedEventArgs e)
@@ -877,12 +958,12 @@ namespace MouseAndKeyCounter
             if (_stats.Overlay == null) _stats.Overlay = new OverlayConfig();
             var o = _stats.Overlay;
 
-            o.ShowOverlay = ChkEnableOverlay.IsChecked == true;
+            if (ChkEnableOverlay != null) o.ShowOverlay = ChkEnableOverlay.IsChecked == true;
             if (ChkPinToTaskbar != null) o.IsPinnedToTaskbar = ChkPinToTaskbar.IsChecked == true;
-            o.ShowCpu = ChkShowCpu.IsChecked == true;
-            o.ShowRam = ChkShowRam.IsChecked == true;
-            o.ShowUpload = ChkShowUpload.IsChecked == true;
-            o.ShowDownload = ChkShowDownload.IsChecked == true;
+            if (ChkShowCpu != null) o.ShowCpu = ChkShowCpu.IsChecked == true;
+            if (ChkShowRam != null) o.ShowRam = ChkShowRam.IsChecked == true;
+            if (ChkShowUpload != null) o.ShowUpload = ChkShowUpload.IsChecked == true;
+            if (ChkShowDownload != null) o.ShowDownload = ChkShowDownload.IsChecked == true;
 
             _isDirty = true;
             if (_overlayWindow != null) _overlayWindow.ApplyConfig();
@@ -891,8 +972,10 @@ namespace MouseAndKeyCounter
         private void CmbFontFamily_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (_isInitializing || _stats == null || _stats.Overlay == null) return;
-            ComboBoxItem item = CmbFontFamily.SelectedItem as ComboBoxItem;
-            if (item != null)
+            ComboBox cb = sender as ComboBox ?? CmbFontFamily;
+            if (cb == null) return;
+            ComboBoxItem item = cb.SelectedItem as ComboBoxItem;
+            if (item != null && item.Content != null)
             {
                 _stats.Overlay.FontFamily = item.Content.ToString();
                 _isDirty = true;

@@ -19,6 +19,14 @@ namespace MouseAndKeyCounter.Services
         {
             // Primary storage in My Documents\System Recorder
             string myDocs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            if (string.IsNullOrEmpty(myDocs))
+            {
+                myDocs = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrEmpty(myDocs))
+                    myDocs = Path.Combine(myDocs, "Documents");
+                else
+                    myDocs = AppDomain.CurrentDomain.BaseDirectory;
+            }
             _dataDirectory = Path.Combine(myDocs, "System Recorder");
             if (!Directory.Exists(_dataDirectory))
             {
