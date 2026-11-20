@@ -1,0 +1,9 @@
+# Visual Studio temporary & user files
+[Oo]bj/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/
+*.log
