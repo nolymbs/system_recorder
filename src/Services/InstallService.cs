@@ -450,25 +450,15 @@ namespace MouseAndKeyCounter.Services
                     return;
                 }
 
-                // Try manifest resources
-                Assembly asm = Assembly.GetExecutingAssembly();
-                string[] resNames = asm.GetManifestResourceNames();
-                foreach (string name in resNames)
+                // Extract embedded icon from AppIconHelper
+                var ico = AppIconHelper.GetAppIcon();
+                if (ico != null)
                 {
-                    if (name.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
+                    using (FileStream fs = new FileStream(destination, FileMode.Create, FileAccess.Write))
                     {
-                        using (Stream s = asm.GetManifestResourceStream(name))
-                        {
-                            if (s != null)
-                            {
-                                using (FileStream fs = new FileStream(destination, FileMode.Create, FileAccess.Write))
-                                {
-                                    s.CopyTo(fs);
-                                }
-                                return;
-                            }
-                        }
+                        ico.Save(fs);
                     }
+                    return;
                 }
             }
             catch { }

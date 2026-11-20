@@ -31,6 +31,13 @@ namespace MouseAndKeyCounter
 
             try
             {
+                var img = AppIconHelper.GetAppImageSource();
+                if (img != null) this.Icon = img;
+            }
+            catch { }
+
+            try
+            {
                 TxtInstallPath.Text = InstallService.GetDefaultInstallDirectory();
             }
             catch { }
@@ -46,22 +53,17 @@ namespace MouseAndKeyCounter
         {
             try
             {
-                string exePath = Process.GetCurrentProcess().MainModule.FileName;
-                using (var ico = System.Drawing.Icon.ExtractAssociatedIcon(exePath))
+                var img = AppIconHelper.GetAppImageSource();
+                if (img != null) this.Icon = img;
+
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero)
                 {
+                    var ico = AppIconHelper.GetAppIcon();
                     if (ico != null)
                     {
-                        this.Icon = Imaging.CreateBitmapSourceFromHIcon(
-                            ico.Handle,
-                            Int32Rect.Empty,
-                            System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
-
-                        IntPtr hwnd = new WindowInteropHelper(this).Handle;
-                        if (hwnd != IntPtr.Zero)
-                        {
-                            SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_BIG, ico.Handle);
-                            SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_SMALL, ico.Handle);
-                        }
+                        SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_BIG, ico.Handle);
+                        SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_SMALL, ico.Handle);
                     }
                 }
             }

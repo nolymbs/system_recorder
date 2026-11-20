@@ -9,7 +9,8 @@
         Background="Transparent"
         ResizeMode="CanResizeWithGrip"
         ShowInTaskbar="True"
-        Topmost="False">
+        Topmost="False"
+        Icon="pack://application:,,,/SystemRecorder;component/Resources/app.ico">
 
     <Window.Resources>
         <!-- Color Palette -->

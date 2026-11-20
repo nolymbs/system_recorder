@@ -7,7 +7,8 @@
         ResizeMode="NoResize"
         Background="#18191c"
         Foreground="#f0f0f0"
-        FontFamily="Segoe UI">
+        FontFamily="Segoe UI"
+        Icon="pack://application:,,,/SystemRecorder;component/Resources/app.ico">
 
     <Window.Resources>
         <SolidColorBrush x:Key="AccentBrush" Color="#35caa4"/>

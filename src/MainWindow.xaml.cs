@@ -57,22 +57,17 @@ namespace MouseAndKeyCounter
         {
             try
             {
-                string exePath = Process.GetCurrentProcess().MainModule.FileName;
-                using (var ico = DrawingIcon.ExtractAssociatedIcon(exePath))
+                var img = AppIconHelper.GetAppImageSource();
+                if (img != null) this.Icon = img;
+
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero)
                 {
+                    var ico = AppIconHelper.GetAppIcon();
                     if (ico != null)
                     {
-                        this.Icon = Imaging.CreateBitmapSourceFromHIcon(
-                            ico.Handle,
-                            Int32Rect.Empty,
-                            BitmapSizeOptions.FromEmptyOptions());
-
-                        IntPtr hwnd = new WindowInteropHelper(this).Handle;
-                        if (hwnd != IntPtr.Zero)
-                        {
-                            SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_BIG, ico.Handle);
-                            SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_SMALL, ico.Handle);
-                        }
+                        SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_BIG, ico.Handle);
+                        SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_SMALL, ico.Handle);
                     }
                 }
             }
@@ -87,6 +82,13 @@ namespace MouseAndKeyCounter
         {
             _isInitializing = true;
             _startMinimized = startMinimized;
+
+            try
+            {
+                var img = AppIconHelper.GetAppImageSource();
+                if (img != null) this.Icon = img;
+            }
+            catch { }
 
             _storageService = new StorageService();
             _stats = _storageService.Load();

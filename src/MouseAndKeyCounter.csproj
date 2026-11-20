@@ -94,6 +94,7 @@
     <Compile Include="Services\NetworkMonitorService.cs" />
     <Compile Include="Services\SystemMetricsService.cs" />
     <Compile Include="Services\InstallService.cs" />
+    <Compile Include="Services\AppIconHelper.cs" />
   </ItemGroup>
 
   <ItemGroup>

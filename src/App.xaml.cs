@@ -32,6 +32,12 @@ namespace MouseAndKeyCounter
 
         static App()
         {
+            try
+            {
+                ResourceAssembly = typeof(App).Assembly;
+            }
+            catch { }
+
             // Resolve WPF BAML pack URIs if the executable has been renamed (e.g. to Setup.exe)
             AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs args)
             {
