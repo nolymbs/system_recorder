@@ -31,6 +31,7 @@ namespace MouseAndKeyCounter
 
         private bool _isDirty = false;
         private bool _isExplicitExit = false;
+        private bool _isInitializing = true;
         private Forms.NotifyIcon _notifyIcon;
         private string _pendingResetType = null;
         private readonly bool _startMinimized;
@@ -41,11 +42,15 @@ namespace MouseAndKeyCounter
 
         public MainWindow(bool startMinimized)
         {
-            InitializeComponent();
+            _isInitializing = true;
             _startMinimized = startMinimized;
 
             _storageService = new StorageService();
             _stats = _storageService.Load();
+            if (_stats == null) _stats = new StatsData();
+            if (_stats.Overlay == null) _stats.Overlay = new OverlayConfig();
+
+            InitializeComponent();
 
             _hookService = new GlobalHookService();
             _activeWindowService = new ActiveWindowService();
@@ -82,6 +87,7 @@ namespace MouseAndKeyCounter
             RefreshActiveProgramsUi();
 
             Closing += MainWindow_Closing;
+            _isInitializing = false;
         }
 
         private void InitUptime()
@@ -804,6 +810,7 @@ namespace MouseAndKeyCounter
 
         private void OverlaySettingChanged(object sender, RoutedEventArgs e)
         {
+            if (_isInitializing || _stats == null) return;
             if (_stats.Overlay == null) _stats.Overlay = new OverlayConfig();
             var o = _stats.Overlay;
 
@@ -819,8 +826,9 @@ namespace MouseAndKeyCounter
 
         private void CmbFontFamily_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
+            if (_isInitializing || _stats == null || _stats.Overlay == null) return;
             ComboBoxItem item = CmbFontFamily.SelectedItem as ComboBoxItem;
-            if (item != null && _stats.Overlay != null)
+            if (item != null)
             {
                 _stats.Overlay.FontFamily = item.Content.ToString();
                 _isDirty = true;
@@ -831,17 +839,15 @@ namespace MouseAndKeyCounter
         private void SliderFontSize_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
             if (TxtFontSizeLabel != null) TxtFontSizeLabel.Text = string.Format("{0:F0} pt", e.NewValue);
-            if (_stats.Overlay != null)
-            {
-                _stats.Overlay.FontSize = e.NewValue;
-                _isDirty = true;
-                if (_overlayWindow != null) _overlayWindow.ApplyConfig();
-            }
+            if (_isInitializing || _stats == null || _stats.Overlay == null) return;
+            _stats.Overlay.FontSize = e.NewValue;
+            _isDirty = true;
+            if (_overlayWindow != null) _overlayWindow.ApplyConfig();
         }
 
         private void ColorSettingChanged(object sender, TextChangedEventArgs e)
         {
-            if (_stats.Overlay == null) return;
+            if (_isInitializing || _stats == null || _stats.Overlay == null) return;
             if (TxtColorCpu != null) _stats.Overlay.ColorCpu = TxtColorCpu.Text.Trim();
             if (TxtColorRam != null) _stats.Overlay.ColorRam = TxtColorRam.Text.Trim();
             if (TxtColorUpload != null) _stats.Overlay.ColorUpload = TxtColorUpload.Text.Trim();
@@ -858,7 +864,7 @@ namespace MouseAndKeyCounter
 
         private void BtnToggleLockOverlay_Click(object sender, RoutedEventArgs e)
         {
-            if (_stats.Overlay != null)
+            if (_stats != null && _stats.Overlay != null)
             {
                 _stats.Overlay.IsLocked = !_stats.Overlay.IsLocked;
                 BtnLockOverlay.Content = _stats.Overlay.IsLocked ? "Unlock Position" : "Lock Position";
@@ -882,6 +888,7 @@ namespace MouseAndKeyCounter
 
         private void TxtFilterApps_TextChanged(object sender, TextChangedEventArgs e)
         {
+            if (_isInitializing || _stats == null) return;
             RefreshAllProgramsList();
         }
 
