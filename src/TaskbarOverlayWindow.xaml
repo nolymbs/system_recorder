@@ -2,13 +2,13 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Taskbar Speed &amp; Hardware Monitor"
+        Height="36" Width="146"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
         Topmost="True"
         ShowInTaskbar="False"
         ResizeMode="NoResize"
-        SizeToContent="WidthAndHeight"
         MouseLeftButtonDown="Window_MouseLeftButtonDown"
         MouseDoubleClick="Window_MouseDoubleClick">
 
@@ -23,62 +23,63 @@
     </Window.ContextMenu>
 
     <!-- Sleek taskbar container: 2-column stack (Col 0: CPU/RAM, Col 1: Net Up/Down) -->
+    <!-- Fixed width elements ensure zero horizontal jumping when speed changes from x B/s to xxx KB/s -->
     <Border x:Name="OverlayPill"
             Background="#E614161B"
             BorderBrush="#333742"
             BorderThickness="1"
             CornerRadius="4"
-            Padding="6,1"
+            Padding="6,2"
             VerticalAlignment="Center"
             HorizontalAlignment="Left"
             Cursor="SizeAll">
 
         <Grid VerticalAlignment="Center">
             <Grid.ColumnDefinitions>
-                <!-- Column 0: CPU / RAM Stack -->
+                <!-- Column 0: CPU / RAM Stack (Fixed Width) -->
                 <ColumnDefinition Width="Auto" x:Name="ColHardware"/>
-                <!-- Column 1: Network Speed Stack -->
+                <!-- Column 1: Network Speed Stack (Fixed Width) -->
                 <ColumnDefinition Width="Auto" x:Name="ColNetwork"/>
             </Grid.ColumnDefinitions>
 
-            <!-- COLUMN 0: CPU & RAM (STACKED) -->
-            <Grid x:Name="PnlHardwareCol" Grid.Column="0" Margin="0,0,8,0" VerticalAlignment="Center">
+            <!-- COLUMN 0: CPU & RAM (STACKED, FIXED 56px WIDTH) -->
+            <Grid x:Name="PnlHardwareCol" Grid.Column="0" Width="56" Margin="0,0,6,0" VerticalAlignment="Center">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
                 <!-- Top: CPU -->
-                <StackPanel x:Name="PnlCpu" Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,1">
-                    <TextBlock x:Name="LblCpu" Text="CPU: " Foreground="#888e99" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="TxtCpu" Text="0%" Foreground="#38bdf8" FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center"/>
-                </StackPanel>
+                <DockPanel x:Name="PnlCpu" Grid.Row="0" LastChildFill="True" Margin="0,0,0,1">
+                    <TextBlock x:Name="LblCpu" Text="CPU:" Foreground="#888e99" FontSize="9.5" FontWeight="SemiBold" DockPanel.Dock="Left" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TxtCpu" Text="0%" Foreground="#38bdf8" FontSize="9.5" FontWeight="Bold" TextAlignment="Right" VerticalAlignment="Center"/>
+                </DockPanel>
 
                 <!-- Bottom: RAM -->
-                <StackPanel x:Name="PnlRam" Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock x:Name="LblRam" Text="RAM: " Foreground="#888e99" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="TxtRam" Text="0%" Foreground="#a855f7" FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center"/>
-                </StackPanel>
+                <DockPanel x:Name="PnlRam" Grid.Row="1" LastChildFill="True">
+                    <TextBlock x:Name="LblRam" Text="RAM:" Foreground="#888e99" FontSize="9.5" FontWeight="SemiBold" DockPanel.Dock="Left" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TxtRam" Text="0%" Foreground="#a855f7" FontSize="9.5" FontWeight="Bold" TextAlignment="Right" VerticalAlignment="Center"/>
+                </DockPanel>
             </Grid>
 
-            <!-- COLUMN 1: NETWORK UPLOAD & DOWNLOAD (STACKED) -->
-            <Grid x:Name="PnlNetworkCol" Grid.Column="1" VerticalAlignment="Center">
+            <!-- COLUMN 1: NETWORK UPLOAD & DOWNLOAD (STACKED, FIXED 72px WIDTH) -->
+            <Grid x:Name="PnlNetworkCol" Grid.Column="1" Width="72" VerticalAlignment="Center">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
                 <!-- Top: Upload Speed -->
-                <StackPanel x:Name="PnlUpload" Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,1">
-                    <TextBlock x:Name="LblUpload" Text="↑: " Foreground="#38bdf8" FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="TxtUpload" Text="0.00 KB/s" Foreground="#38bdf8" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                </StackPanel>
+                <DockPanel x:Name="PnlUpload" Grid.Row="0" LastChildFill="True" Margin="0,0,0,1">
+                    <TextBlock x:Name="LblUpload" Text="↑:" Foreground="#38bdf8" FontSize="9.5" FontWeight="Bold" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,2,0"/>
+                    <TextBlock x:Name="TxtUpload" Text="0 B/s" Foreground="#38bdf8" FontSize="9.5" FontWeight="SemiBold" TextAlignment="Right" VerticalAlignment="Center"/>
+                </DockPanel>
 
                 <!-- Bottom: Download Speed -->
-                <StackPanel x:Name="PnlDownload" Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock x:Name="LblDownload" Text="↓: " Foreground="#f59e0b" FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="TxtDownload" Text="0.00 KB/s" Foreground="#f59e0b" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                </StackPanel>
+                <DockPanel x:Name="PnlDownload" Grid.Row="1" LastChildFill="True">
+                    <TextBlock x:Name="LblDownload" Text="↓:" Foreground="#f59e0b" FontSize="9.5" FontWeight="Bold" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,2,0"/>
+                    <TextBlock x:Name="TxtDownload" Text="0 B/s" Foreground="#f59e0b" FontSize="9.5" FontWeight="SemiBold" TextAlignment="Right" VerticalAlignment="Center"/>
+                </DockPanel>
             </Grid>
         </Grid>
     </Border>

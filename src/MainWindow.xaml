@@ -803,6 +803,19 @@
                             </Button>
 
                             <Border Height="1" Background="{StaticResource BorderBrush}" Margin="0,4"/>
+                            <TextBlock Text="DATA BACKUP &amp; RESTORE" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="14,6,14,4"/>
+
+                            <Button Style="{StaticResource SettingsMenuItem}" Click="BtnExportData_Click">
+                                <TextBlock Text="📤 Export Backup (Save to file...)" FontSize="12.5" Foreground="White"/>
+                            </Button>
+                            <Button Style="{StaticResource SettingsMenuItem}" Click="BtnImportData_Click">
+                                <TextBlock Text="📥 Import Backup (Restore from file...)" FontSize="12.5" Foreground="White"/>
+                            </Button>
+                            <Button Style="{StaticResource SettingsMenuItem}" Click="BtnOpenDataFolder_Click">
+                                <TextBlock Text="📁 Open Data Folder in Documents" FontSize="12.5" Foreground="{StaticResource BrushDownload}"/>
+                            </Button>
+
+                            <Border Height="1" Background="{StaticResource BorderBrush}" Margin="0,4"/>
 
                             <Button Style="{StaticResource SettingsMenuItem}" Click="BtnExit_Click">
                                 <TextBlock Text="Exit" FontSize="13" Foreground="#f87171"/>

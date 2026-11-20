@@ -32,10 +32,27 @@ Get-ChildItem -Path $setupDir -File | Remove-Item -Force
 # The single standalone installation file
 Copy-Item -Path $builtExe -Destination "$setupDir\Setup.exe" -Force
 
+# Create ZIP package for direct download on GitHub
+Write-Host "Packaging ZIP archive for direct download..." -ForegroundColor Cyan
+Add-Type -AssemblyName "System.IO.Compression.FileSystem"
+$zipFile = "$setupDir\SystemRecorder.zip"
+$tempZipDir = "$root\bin\Release\zip_pkg"
+if (Test-Path $tempZipDir) { Remove-Item -Path $tempZipDir -Recurse -Force }
+New-Item -ItemType Directory -Path $tempZipDir -Force | Out-Null
+Copy-Item -Path "$setupDir\Setup.exe" -Destination "$tempZipDir\Setup.exe" -Force
+Copy-Item -Path $builtExe -Destination "$tempZipDir\SystemRecorder.exe" -Force
+Copy-Item -Path "$root\README.md" -Destination "$tempZipDir\README.md" -Force
+if (Test-Path $zipFile) { Remove-Item -Path $zipFile -Force }
+[System.IO.Compression.ZipFile]::CreateFromDirectory($tempZipDir, $zipFile, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+Remove-Item -Path $tempZipDir -Recurse -Force
+
 # Root copies for convenience
 Copy-Item -Path $builtExe -Destination "$root\Setup.exe" -Force
 Copy-Item -Path $builtExe -Destination "$root\SystemRecorder.exe" -Force
 Copy-Item -Path $builtExe -Destination "$root\bin\Release\MouseAndKeyCounter.exe" -Force
 Copy-Item -Path $builtExe -Destination "$root\MouseAndKeyCounter.exe" -Force
+Copy-Item -Path $zipFile -Destination "$root\SystemRecorder.zip" -Force
 
-Write-Host "Build complete! Exactly 1 single installation file created at: '$setupDir\Setup.exe'." -ForegroundColor Green
+Write-Host "Build complete!" -ForegroundColor Green
+Write-Host "  -> Direct Installer EXE: '$setupDir\Setup.exe'" -ForegroundColor Green
+Write-Host "  -> Direct Portable ZIP:  '$setupDir\SystemRecorder.zip'" -ForegroundColor Green

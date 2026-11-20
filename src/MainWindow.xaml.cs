@@ -1256,6 +1256,106 @@ namespace MouseAndKeyCounter
             installer.ShowDialog();
         }
 
+        private void BtnExportData_Click(object sender, RoutedEventArgs e)
+        {
+            SettingsOverlay.Visibility = Visibility.Collapsed;
+            try
+            {
+                var sfd = new Forms.SaveFileDialog();
+                sfd.Title = "Export System Recorder Backup";
+                sfd.Filter = "System Recorder Backup (*.json)|*.json|All Files (*.*)|*.*";
+                sfd.FileName = string.Format("SystemRecorder_Backup_{0:yyyyMMdd_HHmm}.json", DateTime.Now);
+                sfd.InitialDirectory = _storageService.DataDirectory;
+
+                if (sfd.ShowDialog() == Forms.DialogResult.OK)
+                {
+                    bool ok = _storageService.ExportBackup(_stats, sfd.FileName);
+                    if (ok)
+                    {
+                        Forms.MessageBox.Show(
+                            string.Format("Backup successfully exported to:\n\n{0}", sfd.FileName),
+                            "System Recorder Backup",
+                            Forms.MessageBoxButtons.OK,
+                            Forms.MessageBoxIcon.Information);
+                    }
+                    else
+                    {
+                        Forms.MessageBox.Show("Failed to export backup. Please check folder permissions.", "Export Error", Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Error);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Forms.MessageBox.Show("Export failed: " + ex.Message, "Export Error", Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Error);
+            }
+        }
+
+        private void BtnImportData_Click(object sender, RoutedEventArgs e)
+        {
+            SettingsOverlay.Visibility = Visibility.Collapsed;
+            try
+            {
+                var ofd = new Forms.OpenFileDialog();
+                ofd.Title = "Import System Recorder Backup";
+                ofd.Filter = "System Recorder Backup (*.json)|*.json|All Files (*.*)|*.*";
+                ofd.InitialDirectory = _storageService.DataDirectory;
+
+                if (ofd.ShowDialog() == Forms.DialogResult.OK)
+                {
+                    var result = Forms.MessageBox.Show(
+                        "Are you sure you want to restore data from this backup file?\n\nThis will restore all recorded days, keys, mouse clicks, and network data.",
+                        "Confirm Data Restore",
+                        Forms.MessageBoxButtons.YesNo,
+                        Forms.MessageBoxIcon.Question);
+
+                    if (result == Forms.DialogResult.Yes)
+                    {
+                        var imported = _storageService.ImportBackup(ofd.FileName);
+                        if (imported != null)
+                        {
+                            _stats = imported;
+                            _isDirty = true;
+                            _storageService.Save(_stats);
+
+                            RefreshUi();
+                            RefreshMkBoxes();
+                            RefreshNetworkBoxes();
+                            RefreshActiveProgramsUi();
+                            RefreshTrafficSummaryCards();
+                            LoadOverlaySettingsUi();
+                            if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+
+                            Forms.MessageBox.Show("Backup successfully imported and all statistics restored!", "System Recorder", Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Information);
+                        }
+                        else
+                        {
+                            Forms.MessageBox.Show("Could not read backup file. Please ensure it is a valid System Recorder JSON backup.", "Import Error", Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Error);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Forms.MessageBox.Show("Import failed: " + ex.Message, "Import Error", Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Error);
+            }
+        }
+
+        private void BtnOpenDataFolder_Click(object sender, RoutedEventArgs e)
+        {
+            SettingsOverlay.Visibility = Visibility.Collapsed;
+            try
+            {
+                if (Directory.Exists(_storageService.DataDirectory))
+                {
+                    System.Diagnostics.Process.Start("explorer.exe", _storageService.DataDirectory);
+                }
+            }
+            catch (Exception ex)
+            {
+                Forms.MessageBox.Show("Could not open folder: " + ex.Message, "Error", Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Error);
+            }
+        }
+
         private void BtnExit_Click(object sender, RoutedEventArgs e)
         {
             ExitApplication();

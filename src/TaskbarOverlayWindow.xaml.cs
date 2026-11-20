@@ -93,7 +93,19 @@ namespace MouseAndKeyCounter
             PnlDownload.Visibility = _config.ShowDownload ? Visibility.Visible : Visibility.Collapsed;
             PnlNetworkCol.Visibility = (_config.ShowUpload || _config.ShowDownload) ? Visibility.Visible : Visibility.Collapsed;
 
-            PnlHardwareCol.Margin = PnlNetworkCol.Visibility == Visibility.Visible ? new Thickness(0, 0, 8, 0) : new Thickness(0);
+            PnlHardwareCol.Margin = PnlNetworkCol.Visibility == Visibility.Visible ? new Thickness(0, 0, 6, 0) : new Thickness(0);
+
+            // Calculate fixed stable width based purely on enabled sections - NEVER shifts when speed varies
+            double fixedW = 12; // 6px padding left & right
+            bool hasHw = _config.ShowCpu || _config.ShowRam;
+            bool hasNet = _config.ShowUpload || _config.ShowDownload;
+
+            if (hasHw) fixedW += 56;
+            if (hasHw && hasNet) fixedW += 6; // column spacing
+            if (hasNet) fixedW += 72;
+
+            Width = fixedW;
+            OverlayPill.Width = fixedW;
 
             try
             {
@@ -198,8 +210,8 @@ namespace MouseAndKeyCounter
                         double tbHeight = tbRect.Bottom - tbRect.Top;
 
                         UpdateLayout();
-                        double targetW = ActualWidth > 0 ? ActualWidth : 125;
-                        double targetH = ActualHeight > 0 ? ActualHeight : Math.Max(26, tbHeight - 4);
+                        double targetW = Width > 0 ? Width : 146;
+                        double targetH = Height > 0 ? Height : Math.Max(26, tbHeight - 4);
 
                         int targetLeft = 0;
                         int targetTop = (int)(tbRect.Top + ((tbHeight - targetH) / 2));
