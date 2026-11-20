@@ -1,11 +1,10 @@
-# Build script for Mouse and Key Press Counter & Installer
+# Build script for System Recorder & Setup Installer
 $ErrorActionPreference = "Stop"
 
 $root = $PSScriptRoot
 $msbuild = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\MSBuild.exe"
-$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 
-Write-Host "Building Mouse and Key Press Counter (Release x64)..." -ForegroundColor Cyan
+Write-Host "Building System Recorder (Release x64)..." -ForegroundColor Cyan
 & $msbuild "$root\src\MouseAndKeyCounter.csproj" /p:Configuration=Release /p:Platform=x64 /v:minimal
 
 if ($LASTEXITCODE -ne 0) {
@@ -13,18 +12,22 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-Write-Host "Building standalone Setup.exe installer..." -ForegroundColor Cyan
-& $csc /target:winexe /platform:x64 /optimize+ `
-    /win32icon:"$root\src\Resources\app.ico" `
-    /res:"$root\bin\Release\MouseAndKeyCounter.exe,AppExecutable" `
-    /res:"$root\src\Resources\app.ico,AppIcon" `
-    /r:System.dll,System.Drawing.dll,System.Windows.Forms.dll,Microsoft.CSharp.dll `
-    /out:"$root\Setup.exe" "$root\installer\Setup.cs"
+$builtExe = "$root\bin\Release\SystemRecorder.exe"
 
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "Failed to compile Setup.exe"
+if (-not (Test-Path $builtExe)) {
+    Write-Error "Expected output binary not found: $builtExe"
     exit 1
 }
 
-Write-Host "Build complete! Setup.exe is ready." -ForegroundColor Green
+Write-Host "Creating deployment executables (Setup.exe, SystemRecorder.exe)..." -ForegroundColor Cyan
+# 1. Setup.exe in root (When executed, its filename triggers InstallerWindow mode)
+Copy-Item -Path $builtExe -Destination "$root\Setup.exe" -Force
 
+# 2. SystemRecorder.exe in root (Standalone direct application)
+Copy-Item -Path $builtExe -Destination "$root\SystemRecorder.exe" -Force
+
+# 3. MouseAndKeyCounter.exe copies for legacy compatibility
+Copy-Item -Path $builtExe -Destination "$root\bin\Release\MouseAndKeyCounter.exe" -Force
+Copy-Item -Path $builtExe -Destination "$root\MouseAndKeyCounter.exe" -Force
+
+Write-Host "Build complete! 1 complete executable created as Setup.exe and SystemRecorder.exe." -ForegroundColor Green

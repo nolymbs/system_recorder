@@ -1,8 +1,10 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
+using MouseAndKeyCounter.Services;
 
 namespace MouseAndKeyCounter
 {
@@ -26,6 +28,64 @@ namespace MouseAndKeyCounter
 
         protected override void OnStartup(StartupEventArgs e)
         {
+            bool isUninstall = false;
+            bool silentUninstall = false;
+            bool isSetup = false;
+            bool startMinimized = false;
+
+            string exeName = string.Empty;
+            try
+            {
+                exeName = Path.GetFileName(Process.GetCurrentProcess().MainModule.FileName);
+            }
+            catch { }
+
+            if (exeName.IndexOf("setup", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                isSetup = true;
+            }
+
+            foreach (string arg in e.Args)
+            {
+                if (arg.Equals("--uninstall", StringComparison.OrdinalIgnoreCase) ||
+                    arg.Equals("/uninstall", StringComparison.OrdinalIgnoreCase))
+                {
+                    isUninstall = true;
+                }
+                else if (arg.Equals("--silent", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("/silent", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("/s", StringComparison.OrdinalIgnoreCase))
+                {
+                    silentUninstall = true;
+                }
+                else if (arg.Equals("--setup", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("/setup", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("--install", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("/install", StringComparison.OrdinalIgnoreCase))
+                {
+                    isSetup = true;
+                }
+                else if (arg.Equals("--minimized", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("/minimized", StringComparison.OrdinalIgnoreCase))
+                {
+                    startMinimized = true;
+                }
+            }
+
+            if (isUninstall)
+            {
+                InstallService.PerformUninstall(silentUninstall);
+                Shutdown();
+                return;
+            }
+
+            if (isSetup)
+            {
+                InstallerWindow installer = new InstallerWindow();
+                installer.Show();
+                return;
+            }
+
             bool createdNew;
             _appMutex = new Mutex(true, AppMutexName, out createdNew);
 
@@ -50,17 +110,6 @@ namespace MouseAndKeyCounter
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
             base.OnStartup(e);
-
-            bool startMinimized = false;
-            foreach (string arg in e.Args)
-            {
-                if (arg.Equals("--minimized", StringComparison.OrdinalIgnoreCase) ||
-                    arg.Equals("/minimized", StringComparison.OrdinalIgnoreCase))
-                {
-                    startMinimized = true;
-                    break;
-                }
-            }
 
             MainWindow mainWindow = new MainWindow(startMinimized);
             MainWindow = mainWindow;

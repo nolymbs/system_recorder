@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ===================================================
-echo     Mouse and Key Press Counter - Setup
+echo     System Recorder - Setup & Installation
 echo ===================================================
 echo.
 
@@ -13,7 +13,13 @@ if exist "Setup.exe" (
     exit /b 0
 )
 
-echo Setup.exe not found. Running build script first...
+if exist "SystemRecorder.exe" (
+    echo Launching SystemRecorder...
+    start "" "SystemRecorder.exe" --setup
+    exit /b 0
+)
+
+echo Executable not found. Running build script first...
 powershell -ExecutionPolicy Bypass -File "%~dp0build.ps1"
 
 if exist "Setup.exe" (
@@ -22,4 +28,3 @@ if exist "Setup.exe" (
     echo Error: Setup.exe could not be built.
     pause
 )
-

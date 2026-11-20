@@ -79,26 +79,38 @@ Official Repository: [https://github.com/nolymbs/system_recorder.git](https://gi
 
 ## 🚀 How to Install & Run
 
-### Option 1: Standalone Installer (`Setup.exe`)
-1. Double-click **`Setup.exe`** in the repository root.
-2. Select your options:
+### 1 Complete Executable (`Setup.exe` / `SystemRecorder.exe`)
+The software is provided as **1 complete, self-contained executable** with full assembly metadata and Windows compatibility manifests:
+
+1. Double-click **`Setup.exe`** (or `SystemRecorder.exe`) in the root directory.
+2. The modern setup interface will appear with options:
    - [x] Create Desktop shortcut
    - [x] Create Start Menu shortcut
-   - [x] Start with Windows on startup (minimized)
-   - [x] Launch application after install
-3. Click **Install**. The application will be installed to `%LOCALAPPDATA%\Programs\MouseAndKeyCounter` and start immediately.
+   - [x] Start with Windows on boot (minimized to system tray)
+   - [x] Launch System Recorder after installation
+3. Click **Install & Start**. The application will:
+   - Install cleanly to `%LOCALAPPDATA%\Programs\SystemRecorder`
+   - Register automatically in **Windows Installed Programs** (`Settings -> Apps -> Installed apps` and `Control Panel -> Programs and Features`)
+   - Create desktop and start menu shortcuts using native Windows Shell COM
+   - Start immediately and monitor in real time!
 
-### Option 2: Run Portable Binary Directly
-Run `bin\Release\MouseAndKeyCounter.exe`. No installation required.
+### Portable Mode (No Installation Needed)
+If you prefer not to install, click **Run Portably** in the setup window or run `SystemRecorder.exe` directly.
+
+### 🗑️ How to Uninstall
+You can uninstall System Recorder at any time through standard Windows methods:
+- Go to **Windows Settings > Apps > Installed apps** (or Control Panel), locate **System Recorder**, and click **Uninstall**.
+- Or run `SystemRecorder.exe --uninstall`.
+- Or run `Uninstall.bat`.
 
 ---
 
 ## 🛠️ Building from Source
 
-To compile the application and standalone installer:
+To compile the application and generate the executables:
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
-This script automatically compiles:
-1. `bin\Release\MouseAndKeyCounter.exe` (x64 Release WPF Application)
-2. `Setup.exe` (Single-file embedded installer)
+This script automatically compiles the 64-bit WPF application with full assembly attributes and manifests, creating:
+- `Setup.exe` (1-click installer and setup wizard)
+- `SystemRecorder.exe` (main application binary)

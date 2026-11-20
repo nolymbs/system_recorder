@@ -5,13 +5,14 @@
     <ProjectGuid>{A38E1109-1234-4567-89AB-CDEF01234567}</ProjectGuid>
     <OutputType>WinExe</OutputType>
     <RootNamespace>MouseAndKeyCounter</RootNamespace>
-    <AssemblyName>MouseAndKeyCounter</AssemblyName>
+    <AssemblyName>SystemRecorder</AssemblyName>
     <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
     <ProjectTypeGuids>{60dc8134-eba5-43b8-bcc9-bb4bc16c2548};{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}</ProjectTypeGuids>
     <WarningLevel>4</WarningLevel>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <ApplicationIcon>Resources\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|x64' ">
@@ -63,6 +64,10 @@
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>
+    <Page Include="InstallerWindow.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
     <Compile Include="App.xaml.cs">
       <DependentUpon>App.xaml</DependentUpon>
       <SubType>Code</SubType>
@@ -75,6 +80,11 @@
       <DependentUpon>TaskbarOverlayWindow.xaml</DependentUpon>
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="InstallerWindow.xaml.cs">
+      <DependentUpon>InstallerWindow.xaml</DependentUpon>
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Models\StatsData.cs" />
     <Compile Include="Services\GlobalHookService.cs" />
     <Compile Include="Services\StorageService.cs" />
@@ -83,6 +93,7 @@
     <Compile Include="Services\ActiveWindowService.cs" />
     <Compile Include="Services\NetworkMonitorService.cs" />
     <Compile Include="Services\SystemMetricsService.cs" />
+    <Compile Include="Services\InstallService.cs" />
   </ItemGroup>
 
   <ItemGroup>

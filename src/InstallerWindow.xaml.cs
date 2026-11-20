@@ -1,0 +1,96 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using MouseAndKeyCounter.Services;
+using Forms = System.Windows.Forms;
+
+namespace MouseAndKeyCounter
+{
+    public partial class InstallerWindow : Window
+    {
+        public InstallerWindow()
+        {
+            InitializeComponent();
+            TxtInstallPath.Text = InstallService.GetDefaultInstallDirectory();
+        }
+
+        private void BtnBrowse_Click(object sender, RoutedEventArgs e)
+        {
+            using (Forms.FolderBrowserDialog fbd = new Forms.FolderBrowserDialog())
+            {
+                fbd.SelectedPath = TxtInstallPath.Text;
+                if (fbd.ShowDialog() == Forms.DialogResult.OK)
+                {
+                    TxtInstallPath.Text = Path.Combine(fbd.SelectedPath, "SystemRecorder");
+                }
+            }
+        }
+
+        private void BtnRunPortable_Click(object sender, RoutedEventArgs e)
+        {
+            // Run main window directly without installation
+            MainWindow main = new MainWindow(false);
+            Application.Current.MainWindow = main;
+            main.ShowWindow();
+            this.Close();
+        }
+
+        private void BtnCancel_Click(object sender, RoutedEventArgs e)
+        {
+            Application.Current.Shutdown();
+        }
+
+        private void BtnInstall_Click(object sender, RoutedEventArgs e)
+        {
+            BtnInstall.IsEnabled = false;
+            BtnBrowse.IsEnabled = false;
+            BtnRunPortable.IsEnabled = false;
+            PrgInstall.Visibility = Visibility.Visible;
+            PrgInstall.IsIndeterminate = true;
+            TxtStatus.Text = "Installing System Recorder...";
+
+            string targetDir = TxtInstallPath.Text.Trim();
+            bool createDesktop = ChkDesktopShortcut.IsChecked == true;
+            bool createStartMenu = ChkStartMenuShortcut.IsChecked == true;
+            bool startWithWindows = ChkStartWithWindows.IsChecked == true;
+            bool launchNow = ChkLaunchNow.IsChecked == true;
+
+            string error;
+            bool success = InstallService.PerformInstall(targetDir, createDesktop, createStartMenu, startWithWindows, out error);
+
+            PrgInstall.IsIndeterminate = false;
+            PrgInstall.Value = 100;
+
+            if (success)
+            {
+                TxtStatus.Text = "Installation successful! System Recorder is ready.";
+
+                if (launchNow)
+                {
+                    string targetExe = Path.Combine(targetDir, "SystemRecorder.exe");
+                    try
+                    {
+                        ProcessStartInfo psi = new ProcessStartInfo(targetExe);
+                        psi.WorkingDirectory = targetDir;
+                        Process.Start(psi);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show("Installed successfully, but failed to start process: " + ex.Message);
+                    }
+                }
+
+                Application.Current.Shutdown();
+            }
+            else
+            {
+                TxtStatus.Text = "Installation failed: " + error;
+                BtnInstall.IsEnabled = true;
+                BtnBrowse.IsEnabled = true;
+                BtnRunPortable.IsEnabled = true;
+                MessageBox.Show("Installation failed:\n" + error, "Setup Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+    }
+}

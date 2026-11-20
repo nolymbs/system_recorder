@@ -1024,6 +1024,14 @@ namespace MouseAndKeyCounter
             if (TxtStartupStatus != null) TxtStartupStatus.Text = isEnabled ? "On" : "Off";
         }
 
+        private void BtnSetupShortcuts_Click(object sender, RoutedEventArgs e)
+        {
+            SettingsOverlay.Visibility = Visibility.Collapsed;
+            InstallerWindow installer = new InstallerWindow();
+            installer.Owner = this;
+            installer.ShowDialog();
+        }
+
         private void BtnExit_Click(object sender, RoutedEventArgs e)
         {
             ExitApplication();

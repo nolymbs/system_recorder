@@ -685,6 +685,12 @@
 
                             <Border Height="1" Background="{StaticResource BorderBrush}" Margin="0,4"/>
 
+                            <Button Style="{StaticResource SettingsMenuItem}" Click="BtnSetupShortcuts_Click">
+                                <TextBlock Text="Installer &amp; Shortcuts..." FontSize="13" Foreground="White"/>
+                            </Button>
+
+                            <Border Height="1" Background="{StaticResource BorderBrush}" Margin="0,4"/>
+
                             <Button Style="{StaticResource SettingsMenuItem}" Click="BtnExit_Click">
                                 <TextBlock Text="Exit" FontSize="13" Foreground="#f87171"/>
                             </Button>
