@@ -3,6 +3,42 @@ using System.Collections.Generic;
 
 namespace MouseAndKeyCounter.Models
 {
+    public class OverlayConfig
+    {
+        public bool ShowCpu { get; set; }
+        public bool ShowRam { get; set; }
+        public bool ShowUpload { get; set; }
+        public bool ShowDownload { get; set; }
+        public bool ShowOverlay { get; set; }
+        public string FontFamily { get; set; }
+        public double FontSize { get; set; }
+        public string ColorCpu { get; set; }
+        public string ColorRam { get; set; }
+        public string ColorUpload { get; set; }
+        public string ColorDownload { get; set; }
+        public double OverlayX { get; set; }
+        public double OverlayY { get; set; }
+        public bool IsLocked { get; set; }
+
+        public OverlayConfig()
+        {
+            ShowCpu = true;
+            ShowRam = true;
+            ShowUpload = true;
+            ShowDownload = true;
+            ShowOverlay = true;
+            FontFamily = "Segoe UI";
+            FontSize = 10.0;
+            ColorCpu = "#38bdf8";
+            ColorRam = "#a855f7";
+            ColorUpload = "#38bdf8";
+            ColorDownload = "#f59e0b";
+            OverlayX = -1;
+            OverlayY = -1;
+            IsLocked = false;
+        }
+    }
+
     public class DayStat
     {
         public string Date { get; set; } // "yyyy-MM-dd"
@@ -11,54 +47,43 @@ namespace MouseAndKeyCounter.Models
         public long ClicksLeft { get; set; }
         public long ClicksRight { get; set; }
         public long UptimeSeconds { get; set; }
+        public double MouseDistanceMeters { get; set; }
+        public long DownloadBytes { get; set; }
+        public long UploadBytes { get; set; }
 
-        // Backward compatibility properties
-        public long Keystrokes
-        {
-            get { return KeysAlpha + KeysOther; }
-            set
-            {
-                if (KeysAlpha == 0 && KeysOther == 0) KeysAlpha = value;
-            }
-        }
-
-        public long Clicks
-        {
-            get { return ClicksLeft + ClicksRight; }
-            set
-            {
-                if (ClicksLeft == 0 && ClicksRight == 0) ClicksLeft = value;
-            }
-        }
+        public Dictionary<string, long> AppDurations { get; set; }
+        public Dictionary<string, long> AppDownloads { get; set; }
+        public Dictionary<string, long> AppUploads { get; set; }
 
         public DayStat()
         {
+            AppDurations = new Dictionary<string, long>();
+            AppDownloads = new Dictionary<string, long>();
+            AppUploads = new Dictionary<string, long>();
         }
 
-        public DayStat(string date)
+        public DayStat(string date) : this()
         {
             Date = date;
-            KeysAlpha = 0;
-            KeysOther = 0;
-            ClicksLeft = 0;
-            ClicksRight = 0;
-            UptimeSeconds = 0;
         }
 
-        public long TotalKeys
-        {
-            get { return KeysAlpha + KeysOther; }
-        }
+        public long TotalKeys { get { return KeysAlpha + KeysOther; } }
+        public long TotalClicks { get { return ClicksLeft + ClicksRight; } }
+        public long TotalPresses { get { return TotalKeys + TotalClicks; } }
+        public long TotalBytes { get { return DownloadBytes + UploadBytes; } }
 
-        public long TotalClicks
+        // Backward compatibility
+        public long Keystrokes
         {
-            get { return ClicksLeft + ClicksRight; }
+            get { return TotalKeys; }
+            set { if (KeysAlpha == 0 && KeysOther == 0) KeysAlpha = value; }
         }
-
-        public long Total
+        public long Clicks
         {
-            get { return TotalKeys + TotalClicks; }
+            get { return TotalClicks; }
+            set { if (ClicksLeft == 0 && ClicksRight == 0) ClicksLeft = value; }
         }
+        public long Total { get { return TotalPresses; } }
     }
 
     public class BestDayInfo
@@ -81,47 +106,45 @@ namespace MouseAndKeyCounter.Models
         public long AllTimeClicksLeft { get; set; }
         public long AllTimeClicksRight { get; set; }
         public long AllTimeUptimeSeconds { get; set; }
+        public double AllTimeMouseDistanceMeters { get; set; }
+        public long AllTimeDownloadBytes { get; set; }
+        public long AllTimeUploadBytes { get; set; }
+
+        public Dictionary<string, long> AllTimeAppDurations { get; set; }
+        public Dictionary<string, long> AllTimeAppDownloads { get; set; }
+        public Dictionary<string, long> AllTimeAppUploads { get; set; }
+
         public Dictionary<string, DayStat> DailyHistory { get; set; }
         public bool StartWithWindows { get; set; }
+        public OverlayConfig Overlay { get; set; }
 
         // Backward compatibility
         public long AllTimeKeystrokes
         {
             get { return AllTimeKeysAlpha + AllTimeKeysOther; }
-            set
-            {
-                if (AllTimeKeysAlpha == 0 && AllTimeKeysOther == 0) AllTimeKeysAlpha = value;
-            }
+            set { if (AllTimeKeysAlpha == 0 && AllTimeKeysOther == 0) AllTimeKeysAlpha = value; }
         }
-
         public long AllTimeClicks
         {
             get { return AllTimeClicksLeft + AllTimeClicksRight; }
-            set
-            {
-                if (AllTimeClicksLeft == 0 && AllTimeClicksRight == 0) AllTimeClicksLeft = value;
-            }
+            set { if (AllTimeClicksLeft == 0 && AllTimeClicksRight == 0) AllTimeClicksLeft = value; }
         }
 
         public StatsData()
         {
             FirstRecordedDate = DateTime.Now;
-            AllTimeKeysAlpha = 0;
-            AllTimeKeysOther = 0;
-            AllTimeClicksLeft = 0;
-            AllTimeClicksRight = 0;
-            AllTimeUptimeSeconds = 0;
             DailyHistory = new Dictionary<string, DayStat>();
+            AllTimeAppDurations = new Dictionary<string, long>();
+            AllTimeAppDownloads = new Dictionary<string, long>();
+            AllTimeAppUploads = new Dictionary<string, long>();
+            Overlay = new OverlayConfig();
             StartWithWindows = false;
         }
 
         public DayStat GetOrCreateToday()
         {
             string todayKey = DateTime.Today.ToString("yyyy-MM-dd");
-            if (DailyHistory == null)
-            {
-                DailyHistory = new Dictionary<string, DayStat>();
-            }
+            if (DailyHistory == null) DailyHistory = new Dictionary<string, DayStat>();
 
             DayStat stat;
             if (!DailyHistory.TryGetValue(todayKey, out stat))
@@ -129,6 +152,9 @@ namespace MouseAndKeyCounter.Models
                 stat = new DayStat(todayKey);
                 DailyHistory[todayKey] = stat;
             }
+            if (stat.AppDurations == null) stat.AppDurations = new Dictionary<string, long>();
+            if (stat.AppDownloads == null) stat.AppDownloads = new Dictionary<string, long>();
+            if (stat.AppUploads == null) stat.AppUploads = new Dictionary<string, long>();
             return stat;
         }
 
@@ -138,140 +164,144 @@ namespace MouseAndKeyCounter.Models
             DayStat stat;
             if (DailyHistory != null && DailyHistory.TryGetValue(key, out stat))
             {
+                if (stat.AppDurations == null) stat.AppDurations = new Dictionary<string, long>();
+                if (stat.AppDownloads == null) stat.AppDownloads = new Dictionary<string, long>();
+                if (stat.AppUploads == null) stat.AppUploads = new Dictionary<string, long>();
                 return stat;
             }
             return new DayStat(key);
         }
 
-        public long GetAllTimeKeys()
-        {
-            return AllTimeKeysAlpha + AllTimeKeysOther;
-        }
+        public long GetAllTimeKeys() { return AllTimeKeysAlpha + AllTimeKeysOther; }
+        public long GetAllTimeClicks() { return AllTimeClicksLeft + AllTimeClicksRight; }
+        public long GetAllTimePresses() { return GetAllTimeKeys() + GetAllTimeClicks(); }
+        public long GetAllTimeBytes() { return AllTimeDownloadBytes + AllTimeUploadBytes; }
 
-        public long GetAllTimeClicks()
+        public DayStat GetMaxRecordedDay()
         {
-            return AllTimeClicksLeft + AllTimeClicksRight;
-        }
-
-        public long GetAllTimePresses()
-        {
-            return GetAllTimeKeys() + GetAllTimeClicks();
-        }
-
-        public long GetAllTimeUptimeSeconds()
-        {
-            long sum = 0;
+            DayStat maxStat = null;
             if (DailyHistory != null)
             {
-                foreach (DayStat kv in DailyHistory.Values)
+                foreach (DayStat s in DailyHistory.Values)
                 {
-                    sum += kv.UptimeSeconds;
+                    if (maxStat == null || s.TotalPresses > maxStat.TotalPresses)
+                    {
+                        maxStat = s;
+                    }
                 }
             }
-            return Math.Max(sum, AllTimeUptimeSeconds);
+            return maxStat ?? GetOrCreateToday();
         }
 
-        public BestDayInfo GetBestDay()
+        public DayStat GetMinRecordedDay()
         {
-            long best = 0;
-            DateTime bestDt = DateTime.Today;
-
+            DayStat minStat = null;
             if (DailyHistory != null)
             {
-                foreach (DayStat kv in DailyHistory.Values)
+                foreach (DayStat s in DailyHistory.Values)
                 {
-                    if (kv.Total > best)
+                    if (s.TotalPresses > 0)
                     {
-                        best = kv.Total;
-                        DateTime parsed;
-                        if (DateTime.TryParse(kv.Date, out parsed))
+                        if (minStat == null || s.TotalPresses < minStat.TotalPresses)
                         {
-                            bestDt = parsed;
+                            minStat = s;
                         }
                     }
                 }
             }
+            return minStat ?? GetOrCreateToday();
+        }
 
-            if (best == 0)
+        public DayStat GetMaxRecordedNetworkDay()
+        {
+            DayStat maxStat = null;
+            if (DailyHistory != null)
             {
-                DayStat today = GetOrCreateToday();
-                best = today.Total;
-                bestDt = DateTime.Today;
+                foreach (DayStat s in DailyHistory.Values)
+                {
+                    if (maxStat == null || s.TotalBytes > maxStat.TotalBytes)
+                    {
+                        maxStat = s;
+                    }
+                }
             }
+            return maxStat ?? GetOrCreateToday();
+        }
 
-            string formatted = bestDt.ToString("d MMM");
-            return new BestDayInfo(best, formatted);
+        public DayStat GetMinRecordedNetworkDay()
+        {
+            DayStat minStat = null;
+            if (DailyHistory != null)
+            {
+                foreach (DayStat s in DailyHistory.Values)
+                {
+                    if (s.TotalBytes > 0)
+                    {
+                        if (minStat == null || s.TotalBytes < minStat.TotalBytes)
+                        {
+                            minStat = s;
+                        }
+                    }
+                }
+            }
+            return minStat ?? GetOrCreateToday();
+        }
+
+        public BestDayInfo GetBestDay()
+        {
+            DayStat maxDay = GetMaxRecordedDay();
+            DateTime dt = DateTime.Today;
+            DateTime.TryParse(maxDay.Date, out dt);
+            return new BestDayInfo(maxDay.TotalPresses, dt.ToString("d MMM"));
         }
 
         public string GetComparisonVsUsual()
         {
             DayStat today = GetOrCreateToday();
-            long todayTotal = today.Total;
-
+            long todayTotal = today.TotalPresses;
             long sumPast = 0;
             int countPast = 0;
 
             for (int i = 1; i <= 7; i++)
             {
                 DateTime dt = DateTime.Today.AddDays(-i);
-                string key = dt.ToString("yyyy-MM-dd");
-                DayStat s;
-                if (DailyHistory != null && DailyHistory.TryGetValue(key, out s))
+                DayStat s = GetDay(dt);
+                if (s.TotalPresses > 0)
                 {
-                    if (s.Total > 0)
-                    {
-                        sumPast += s.Total;
-                        countPast++;
-                    }
+                    sumPast += s.TotalPresses;
+                    countPast++;
                 }
             }
 
-            if (countPast == 0 || sumPast == 0)
-            {
-                return "presses today";
-            }
-
+            if (countPast == 0 || sumPast == 0) return "presses today";
             double avg = (double)sumPast / countPast;
             if (avg <= 0) return "presses today";
 
             double diff = ((double)todayTotal - avg) / avg * 100.0;
             int pct = (int)Math.Round(Math.Abs(diff));
 
-            if (pct == 0)
-            {
-                return "presses today · on par with your usual";
-            }
-            else if (diff > 0)
-            {
-                return string.Format("presses today · {0}% above your usual", pct);
-            }
-            else
-            {
-                return string.Format("presses today · {0}% below your usual", pct);
-            }
+            if (pct == 0) return "presses today · on par with usual";
+            if (diff > 0) return string.Format("presses today · {0}% above usual", pct);
+            return string.Format("presses today · {0}% below usual", pct);
         }
 
         public int GetStreakDays()
         {
             int streak = 0;
             DayStat today = GetOrCreateToday();
-            DateTime check = (today.Total > 0) ? DateTime.Today : DateTime.Today.AddDays(-1);
+            DateTime check = (today.TotalPresses > 0) ? DateTime.Today : DateTime.Today.AddDays(-1);
 
             while (true)
             {
                 string key = check.ToString("yyyy-MM-dd");
                 DayStat s;
-                if (DailyHistory != null && DailyHistory.TryGetValue(key, out s) && s.Total > 0)
+                if (DailyHistory != null && DailyHistory.TryGetValue(key, out s) && s.TotalPresses > 0)
                 {
                     streak++;
                     check = check.AddDays(-1);
                 }
-                else
-                {
-                    break;
-                }
+                else break;
             }
-
             return Math.Max(1, streak);
         }
     }

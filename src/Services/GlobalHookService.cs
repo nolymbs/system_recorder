@@ -11,13 +11,15 @@ namespace MouseAndKeyCounter.Services
         public long KeysOther;
         public long ClicksLeft;
         public long ClicksRight;
+        public double MouseDistanceMeters;
 
-        public PendingCounts(long keysAlpha, long keysOther, long clicksLeft, long clicksRight)
+        public PendingCounts(long keysAlpha, long keysOther, long clicksLeft, long clicksRight, double mouseDistanceMeters)
         {
             KeysAlpha = keysAlpha;
             KeysOther = keysOther;
             ClicksLeft = clicksLeft;
             ClicksRight = clicksRight;
+            MouseDistanceMeters = mouseDistanceMeters;
         }
     }
 
@@ -29,6 +31,7 @@ namespace MouseAndKeyCounter.Services
         private const int WM_KEYDOWN = 0x0100;
         private const int WM_SYSKEYDOWN = 0x0104;
 
+        private const int WM_MOUSEMOVE = 0x0200;
         private const int WM_LBUTTONDOWN = 0x0201;
         private const int WM_RBUTTONDOWN = 0x0204;
 
@@ -37,6 +40,23 @@ namespace MouseAndKeyCounter.Services
         {
             public uint vkCode;
             public uint scanCode;
+            public uint flags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int x;
+            public int y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MSLLHOOKSTRUCT
+        {
+            public POINT pt;
+            public uint mouseData;
             public uint flags;
             public uint time;
             public IntPtr dwExtraInfo;
@@ -60,7 +80,6 @@ namespace MouseAndKeyCounter.Services
         private IntPtr _keyboardHookHandle = IntPtr.Zero;
         private IntPtr _mouseHookHandle = IntPtr.Zero;
 
-        // Keep references alive so GC does not collect delegates
         private HookProc _keyboardDelegate;
         private HookProc _mouseDelegate;
 
@@ -71,6 +90,14 @@ namespace MouseAndKeyCounter.Services
         private long _pendingKeysOther = 0;
         private long _pendingClicksLeft = 0;
         private long _pendingClicksRight = 0;
+
+        private int _lastMouseX = -1;
+        private int _lastMouseY = -1;
+        private double _pendingDistancePixels = 0;
+        private readonly object _distLock = new object();
+
+        // 1 pixel at standard 96 DPI = 0.0254 / 96 meters = 0.000264583 meters
+        private const double MetersPerPixel = 0.000264583;
 
         public void Start()
         {
@@ -138,7 +165,16 @@ namespace MouseAndKeyCounter.Services
             long kOther = Interlocked.Exchange(ref _pendingKeysOther, 0);
             long cLeft = Interlocked.Exchange(ref _pendingClicksLeft, 0);
             long cRight = Interlocked.Exchange(ref _pendingClicksRight, 0);
-            return new PendingCounts(kAlpha, kOther, cLeft, cRight);
+
+            double distPixels = 0;
+            lock (_distLock)
+            {
+                distPixels = _pendingDistancePixels;
+                _pendingDistancePixels = 0;
+            }
+            double distMeters = distPixels * MetersPerPixel;
+
+            return new PendingCounts(kAlpha, kOther, cLeft, cRight, distMeters);
         }
 
         private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -153,8 +189,7 @@ namespace MouseAndKeyCounter.Services
                         KBDLLHOOKSTRUCT kbd = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
                         uint vk = kbd.vkCode;
 
-                        // Check if key is A-Z (Virtual-Key codes 0x41 to 0x5A)
-                        if (vk >= 0x41 && vk <= 0x5A)
+                        if (vk >= 0x41 && vk <= 0x5A) // 'A' to 'Z'
                         {
                             Interlocked.Increment(ref _pendingKeysAlpha);
                         }
@@ -178,21 +213,47 @@ namespace MouseAndKeyCounter.Services
             {
                 int msg = wParam.ToInt32();
 
-                if (msg == WM_LBUTTONDOWN)
+                if (msg == WM_MOUSEMOVE)
                 {
-                    // Left click
+                    try
+                    {
+                        MSLLHOOKSTRUCT ms = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                        int x = ms.pt.x;
+                        int y = ms.pt.y;
+
+                        if (_lastMouseX != -1 && _lastMouseY != -1)
+                        {
+                            int dx = x - _lastMouseX;
+                            int dy = y - _lastMouseY;
+                            if (dx != 0 || dy != 0)
+                            {
+                                double d = Math.Sqrt(dx * dx + dy * dy);
+                                if (d < 1500) // Ignore monitor switch teleport jumps
+                                {
+                                    lock (_distLock)
+                                    {
+                                        _pendingDistancePixels += d;
+                                    }
+                                }
+                            }
+                        }
+                        _lastMouseX = x;
+                        _lastMouseY = y;
+                    }
+                    catch { }
+                }
+                else if (msg == WM_LBUTTONDOWN)
+                {
                     Interlocked.Increment(ref _pendingClicksLeft);
                     Action mouseHandler = MouseClicked;
                     if (mouseHandler != null) mouseHandler();
                 }
                 else if (msg == WM_RBUTTONDOWN)
                 {
-                    // Right click
                     Interlocked.Increment(ref _pendingClicksRight);
                     Action mouseHandler = MouseClicked;
                     if (mouseHandler != null) mouseHandler();
                 }
-                // Scroll wheel movements (WM_MOUSEWHEEL, WM_MOUSEHWHEEL) are intentionally NOT counted
             }
             return CallNextHookEx(_mouseHookHandle, nCode, wParam, lParam);
         }

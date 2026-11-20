@@ -1,5 +1,5 @@
 using System;
-using System.Drawing;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -10,6 +10,8 @@ using System.Windows.Threading;
 using MouseAndKeyCounter.Models;
 using MouseAndKeyCounter.Services;
 using Forms = System.Windows.Forms;
+using DrawingIcon = System.Drawing.Icon;
+using DrawingSystemIcons = System.Drawing.SystemIcons;
 
 namespace MouseAndKeyCounter
 {
@@ -17,26 +19,21 @@ namespace MouseAndKeyCounter
     {
         private readonly StorageService _storageService;
         private readonly GlobalHookService _hookService;
-        private StatsData _stats;
+        private readonly ActiveWindowService _activeWindowService;
+        private readonly NetworkMonitorService _networkService;
+        private readonly SystemMetricsService _metricsService;
+        private TaskbarOverlayWindow _overlayWindow;
 
+        private StatsData _stats;
         private DispatcherTimer _uiTimer;
+        private DispatcherTimer _secondTimer;
         private DispatcherTimer _autoSaveTimer;
-        private DispatcherTimer _uptimeTimer;
+
         private bool _isDirty = false;
         private bool _isExplicitExit = false;
-
         private Forms.NotifyIcon _notifyIcon;
         private string _pendingResetType = null;
         private readonly bool _startMinimized;
-
-        // UI references for the 5 bars per day across 7 days (35 bars total)
-        private Border[] _barKeysAlpha;
-        private Border[] _barKeysOther;
-        private Border[] _barClicksLeft;
-        private Border[] _barClicksRight;
-        private Border[] _barUptime;
-        private TextBlock[] _barDays;
-        private Grid[] _dayCols;
 
         public MainWindow() : this(false)
         {
@@ -51,20 +48,21 @@ namespace MouseAndKeyCounter
             _stats = _storageService.Load();
 
             _hookService = new GlobalHookService();
+            _activeWindowService = new ActiveWindowService();
+            _networkService = new NetworkMonitorService();
+            _metricsService = new SystemMetricsService();
 
-            InitBarArrays();
             InitTrayIcon();
             InitUptime();
+            InitOverlay();
             InitTimers();
 
-            // Sync startup status with Windows Registry immediately
+            // Sync startup status with registry
             bool isRegistered = StartupService.IsStartupEnabled();
             _stats.StartWithWindows = isRegistered;
             UpdateStartupUi(isRegistered);
 
-            // START GLOBAL HOOKS IMMEDIATELY!
-            // Crucial: Must start immediately in constructor so keystrokes & clicks are
-            // tracked right from system startup, even when launched minimized to the tray.
+            // START GLOBAL HOOKS IMMEDIATELY on instantiation
             try
             {
                 _hookService.Start();
@@ -74,21 +72,16 @@ namespace MouseAndKeyCounter
                 System.Diagnostics.Debug.WriteLine("Hook start failed: " + ex.Message);
             }
 
+            // Sync overlay settings UI
+            LoadOverlaySettingsUi();
+
             // Initial UI refresh
             RefreshUi();
+            RefreshMkBoxes();
+            RefreshNetworkBoxes();
+            RefreshActiveProgramsUi();
 
             Closing += MainWindow_Closing;
-        }
-
-        private void InitBarArrays()
-        {
-            _barKeysAlpha = new Border[] { BarKeysAlpha0, BarKeysAlpha1, BarKeysAlpha2, BarKeysAlpha3, BarKeysAlpha4, BarKeysAlpha5, BarKeysAlpha6 };
-            _barKeysOther = new Border[] { BarKeysOther0, BarKeysOther1, BarKeysOther2, BarKeysOther3, BarKeysOther4, BarKeysOther5, BarKeysOther6 };
-            _barClicksLeft = new Border[] { BarClicksLeft0, BarClicksLeft1, BarClicksLeft2, BarClicksLeft3, BarClicksLeft4, BarClicksLeft5, BarClicksLeft6 };
-            _barClicksRight = new Border[] { BarClicksRight0, BarClicksRight1, BarClicksRight2, BarClicksRight3, BarClicksRight4, BarClicksRight5, BarClicksRight6 };
-            _barUptime = new Border[] { BarUptime0, BarUptime1, BarUptime2, BarUptime3, BarUptime4, BarUptime5, BarUptime6 };
-            _barDays = new TextBlock[] { BarDay0, BarDay1, BarDay2, BarDay3, BarDay4, BarDay5, BarDay6 };
-            _dayCols = new Grid[] { DayCol0, DayCol1, DayCol2, DayCol3, DayCol4, DayCol5, DayCol6 };
         }
 
         private void InitUptime()
@@ -102,57 +95,48 @@ namespace MouseAndKeyCounter
             }
         }
 
+        private void InitOverlay()
+        {
+            try
+            {
+                _overlayWindow = new TaskbarOverlayWindow(_stats.Overlay, () => ShowWindow());
+                if (_stats.Overlay != null && _stats.Overlay.ShowOverlay)
+                {
+                    _overlayWindow.Show();
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("InitOverlay failed: " + ex.Message);
+            }
+        }
+
         private void InitTimers()
         {
-            // UI polling timer (150ms for buttery-smooth responsive count updates)
+            // Fast UI timer (150ms for buttery-smooth input response)
             _uiTimer = new DispatcherTimer();
             _uiTimer.Interval = TimeSpan.FromMilliseconds(150);
             _uiTimer.Tick += UiTimer_Tick;
             _uiTimer.Start();
 
-            // Uptime tracking timer (1 second ticks)
-            _uptimeTimer = new DispatcherTimer();
-            _uptimeTimer.Interval = TimeSpan.FromSeconds(1);
-            _uptimeTimer.Tick += UptimeTimer_Tick;
-            _uptimeTimer.Start();
+            // 1-Second heartbeat for Uptime, Active Window, Network & Hardware metrics
+            _secondTimer = new DispatcherTimer();
+            _secondTimer.Interval = TimeSpan.FromSeconds(1);
+            _secondTimer.Tick += SecondTimer_Tick;
+            _secondTimer.Start();
 
-            // Auto-save timer (every 10 seconds if dirty)
+            // Auto-save timer (every 10s if dirty)
             _autoSaveTimer = new DispatcherTimer();
             _autoSaveTimer.Interval = TimeSpan.FromSeconds(10);
-            _autoSaveTimer.Tick += AutoSaveTimer_Tick;
+            _autoSaveTimer.Tick += (s, e) =>
+            {
+                if (_isDirty)
+                {
+                    _storageService.Save(_stats);
+                    _isDirty = false;
+                }
+            };
             _autoSaveTimer.Start();
-        }
-
-        private void UptimeTimer_Tick(object sender, EventArgs e)
-        {
-            DayStat today = _stats.GetOrCreateToday();
-            long bootTodaySecs = UptimeService.GetCurrentSessionUptimeSecondsToday();
-
-            if (today.UptimeSeconds < bootTodaySecs)
-            {
-                today.UptimeSeconds = bootTodaySecs;
-            }
-            else
-            {
-                today.UptimeSeconds = Math.Min(86400, today.UptimeSeconds + 1);
-            }
-
-            _isDirty = true;
-
-            // Update uptime labels in real time
-            TxtUptimeToday.Text = UptimeService.FormatShort(today.UptimeSeconds);
-            TxtSettingsUptime.Text = string.Format("{0} total ({1} today)",
-                UptimeService.FormatFull(_stats.GetAllTimeUptimeSeconds()),
-                UptimeService.FormatShort(today.UptimeSeconds));
-        }
-
-        private void AutoSaveTimer_Tick(object sender, EventArgs e)
-        {
-            if (_isDirty)
-            {
-                _storageService.Save(_stats);
-                _isDirty = false;
-            }
         }
 
         private void UiTimer_Tick(object sender, EventArgs e)
@@ -162,200 +146,778 @@ namespace MouseAndKeyCounter
             long newKo = pending.KeysOther;
             long newCl = pending.ClicksLeft;
             long newCr = pending.ClicksRight;
+            double newDist = pending.MouseDistanceMeters;
 
-            if (newKa > 0 || newKo > 0 || newCl > 0 || newCr > 0)
+            if (newKa > 0 || newKo > 0 || newCl > 0 || newCr > 0 || newDist > 0)
             {
                 _stats.AllTimeKeysAlpha += newKa;
                 _stats.AllTimeKeysOther += newKo;
                 _stats.AllTimeClicksLeft += newCl;
                 _stats.AllTimeClicksRight += newCr;
+                _stats.AllTimeMouseDistanceMeters += newDist;
 
                 DayStat today = _stats.GetOrCreateToday();
                 today.KeysAlpha += newKa;
                 today.KeysOther += newKo;
                 today.ClicksLeft += newCl;
                 today.ClicksRight += newCr;
+                today.MouseDistanceMeters += newDist;
 
                 _isDirty = true;
-                RefreshUi();
+                RefreshLivePanel();
             }
         }
 
-        private void RefreshUi()
+        private void SecondTimer_Tick(object sender, EventArgs e)
         {
             DayStat today = _stats.GetOrCreateToday();
-            long todayPresses = today.Total;
 
-            // 1. Big total & subtitle
-            TxtTodayPresses.Text = todayPresses.ToString("N0");
-            TxtComparisonSubtitle.Text = _stats.GetComparisonVsUsual();
-
-            // 2. Today breakdown: A-Z keys, other keys, left clicks, right clicks, uptime, best day
-            TxtKeysAlphaToday.Text = today.KeysAlpha.ToString("N0");
-            TxtKeysOtherToday.Text = today.KeysOther.ToString("N0");
-            TxtClicksLeftToday.Text = today.ClicksLeft.ToString("N0");
-            TxtClicksRightToday.Text = today.ClicksRight.ToString("N0");
-            TxtUptimeToday.Text = UptimeService.FormatShort(today.UptimeSeconds);
-
-            BestDayInfo best = _stats.GetBestDay();
-            TxtBestDay.Text = string.Format("{0:N0} · {1}", best.BestTotal, best.FormattedDate);
-
-            // 3. Streak
-            int streak = _stats.GetStreakDays();
-            TxtStreak.Text = streak == 1 ? "1 day in a row" : string.Format("{0} days in a row", streak);
-
-            // 4. All time section
-            long allTimeTotal = _stats.GetAllTimePresses();
-            TxtAllTimePresses.Text = string.Format("{0:N0} presses", allTimeTotal);
-            TxtAllTimeBreakdown.Text = string.Format("{0:N0} A-Z · {1:N0} other · {2:N0} left · {3:N0} right",
-                _stats.AllTimeKeysAlpha, _stats.AllTimeKeysOther, _stats.AllTimeClicksLeft, _stats.AllTimeClicksRight);
-            TxtSinceDate.Text = string.Format("Total uptime: {0} · since {1:d MMMM yyyy}",
-                UptimeService.FormatFull(_stats.GetAllTimeUptimeSeconds()), _stats.FirstRecordedDate);
-
-            // 4-Segment Ratio progress bar
-            if (allTimeTotal > 0)
-            {
-                double kaRatio = (double)_stats.AllTimeKeysAlpha / allTimeTotal;
-                double koRatio = (double)_stats.AllTimeKeysOther / allTimeTotal;
-                double clRatio = (double)_stats.AllTimeClicksLeft / allTimeTotal;
-                double crRatio = (double)_stats.AllTimeClicksRight / allTimeTotal;
-
-                ColKeysAlphaRatio.Width = new GridLength(Math.Max(0.005, kaRatio), GridUnitType.Star);
-                ColKeysOtherRatio.Width = new GridLength(Math.Max(0.005, koRatio), GridUnitType.Star);
-                ColClicksLeftRatio.Width = new GridLength(Math.Max(0.005, clRatio), GridUnitType.Star);
-                ColClicksRightRatio.Width = new GridLength(Math.Max(0.005, crRatio), GridUnitType.Star);
-            }
+            // 1. System Uptime
+            long bootTodaySecs = UptimeService.GetCurrentSessionUptimeSecondsToday();
+            if (today.UptimeSeconds < bootTodaySecs)
+                today.UptimeSeconds = bootTodaySecs;
             else
+                today.UptimeSeconds = Math.Min(86400, today.UptimeSeconds + 1);
+
+            // 2. Active Window Program Tracking
+            string activeApp = _activeWindowService.CheckActiveProgram();
+            if (!string.IsNullOrEmpty(activeApp))
             {
-                ColKeysAlphaRatio.Width = new GridLength(1, GridUnitType.Star);
-                ColKeysOtherRatio.Width = new GridLength(1, GridUnitType.Star);
-                ColClicksLeftRatio.Width = new GridLength(1, GridUnitType.Star);
-                ColClicksRightRatio.Width = new GridLength(1, GridUnitType.Star);
+                if (!today.AppDurations.ContainsKey(activeApp)) today.AppDurations[activeApp] = 0;
+                today.AppDurations[activeApp] += 1;
+
+                if (!_stats.AllTimeAppDurations.ContainsKey(activeApp)) _stats.AllTimeAppDurations[activeApp] = 0;
+                _stats.AllTimeAppDurations[activeApp] += 1;
             }
 
-            // 5. 7-Day Chart (Keyboard: A-Z & Other | Mouse: Left & Right | Uptime)
-            RefreshChart();
+            // 3. Network Monitoring & Speed Calculation
+            NetworkDelta netDelta = _networkService.UpdateNetworkStats();
+            long deltaRx = netDelta.DeltaRx;
+            long deltaTx = netDelta.DeltaTx;
+            if (deltaRx > 0 || deltaTx > 0)
+            {
+                today.DownloadBytes += deltaRx;
+                today.UploadBytes += deltaTx;
+                _stats.AllTimeDownloadBytes += deltaRx;
+                _stats.AllTimeUploadBytes += deltaTx;
 
-            // 6. Settings Overlay counts
-            TxtSettingsKeys.Text = string.Format("{0:N0} keys ({1:N0} A-Z · {2:N0} other)",
-                _stats.GetAllTimeKeys(), _stats.AllTimeKeysAlpha, _stats.AllTimeKeysOther);
-            TxtSettingsClicks.Text = string.Format("{0:N0} clicks ({1:N0} left · {2:N0} right)",
-                _stats.GetAllTimeClicks(), _stats.AllTimeClicksLeft, _stats.AllTimeClicksRight);
-            TxtSettingsUptime.Text = string.Format("{0} total ({1} today)",
-                UptimeService.FormatFull(_stats.GetAllTimeUptimeSeconds()),
-                UptimeService.FormatShort(today.UptimeSeconds));
+                // Attribute per-process I/O to active or top programs
+                Dictionary<string, ProcessNetUsage> procDeltas = _networkService.SampleProcessIoDeltas();
+                foreach (KeyValuePair<string, ProcessNetUsage> kvp in procDeltas)
+                {
+                    string pName = kvp.Key;
+                    long r = kvp.Value.ReadBytes;
+                    long w = kvp.Value.WriteBytes;
 
-            // 7. Update tray tooltip
+                    if (!today.AppDownloads.ContainsKey(pName)) today.AppDownloads[pName] = 0;
+                    today.AppDownloads[pName] += r;
+
+                    if (!today.AppUploads.ContainsKey(pName)) today.AppUploads[pName] = 0;
+                    today.AppUploads[pName] += w;
+
+                    if (!_stats.AllTimeAppDownloads.ContainsKey(pName)) _stats.AllTimeAppDownloads[pName] = 0;
+                    _stats.AllTimeAppDownloads[pName] += r;
+
+                    if (!_stats.AllTimeAppUploads.ContainsKey(pName)) _stats.AllTimeAppUploads[pName] = 0;
+                    _stats.AllTimeAppUploads[pName] += w;
+                }
+            }
+
+            // 4. Hardware System Metrics (CPU% & RAM%)
+            _metricsService.UpdateMetrics();
+            double cpu = _metricsService.CurrentCpuPercent;
+            double ram = _metricsService.CurrentRamPercent;
+            double upSpeed = _networkService.CurrentUploadSpeed;
+            double downSpeed = _networkService.CurrentDownloadSpeed;
+
+            // 5. Update Taskbar Overlay
+            if (_overlayWindow != null && _overlayWindow.IsLoaded)
+            {
+                _overlayWindow.UpdateMetrics(cpu, ram, upSpeed, downSpeed);
+            }
+
+            _isDirty = true;
+
+            // Update UI widgets
+            RefreshLivePanel();
+            if (ViewActivePrograms.Visibility == Visibility.Visible) RefreshActiveProgramsUi();
+            if (ViewNetworkData.Visibility == Visibility.Visible) RefreshNetworkBoxes();
+        }
+
+        private void RefreshLivePanel()
+        {
+            DayStat today = _stats.GetOrCreateToday();
+
+            // Right live panel
+            TxtActiveProgramName.Text = _activeWindowService.CurrentActiveProgram;
+            TxtLiveTodayPresses.Text = today.TotalPresses.ToString("N0");
+            TxtLiveComparison.Text = _stats.GetComparisonVsUsual();
+
+            TxtLiveTotalKeys.Text = today.TotalKeys.ToString("N0");
+            TxtLiveKeysAlpha.Text = today.KeysAlpha.ToString("N0");
+            TxtLiveKeysOther.Text = today.KeysOther.ToString("N0");
+
+            TxtLiveTotalClicks.Text = today.TotalClicks.ToString("N0");
+            TxtLiveClicksLeft.Text = today.ClicksLeft.ToString("N0");
+            TxtLiveClicksRight.Text = today.ClicksRight.ToString("N0");
+            TxtLiveDistance.Text = FormatDistance(today.MouseDistanceMeters);
+
+            TxtLiveUptime.Text = UptimeService.FormatShort(today.UptimeSeconds);
+            TxtLiveCpu.Text = string.Format("{0:F0}%", _metricsService.CurrentCpuPercent);
+            TxtLiveRam.Text = string.Format("{0:F0}%", _metricsService.CurrentRamPercent);
+
+            TxtLiveSpeeds.Text = string.Format("↑ {0}  ↓ {1}",
+                NetworkMonitorService.FormatSpeed(_networkService.CurrentUploadSpeed),
+                NetworkMonitorService.FormatSpeed(_networkService.CurrentDownloadSpeed));
+            TxtLiveDownloadToday.Text = NetworkMonitorService.FormatBytes(today.DownloadBytes);
+            TxtLiveUploadToday.Text = NetworkMonitorService.FormatBytes(today.UploadBytes);
+
+            // Update tray tooltip
             if (_notifyIcon != null)
             {
-                string tip = string.Format("Mouse & Key Counter\nToday: {0:N0} (K: {1:N0}, C: {2:N0}, Up: {3})",
-                    todayPresses, today.TotalKeys, today.TotalClicks, UptimeService.FormatShort(today.UptimeSeconds));
+                string tip = string.Format("System Recorder\nToday: {0:N0} (K:{1:N0}, C:{2:N0}, {3})",
+                    today.TotalPresses, today.TotalKeys, today.TotalClicks, FormatDistance(today.MouseDistanceMeters));
                 if (tip.Length > 63) tip = tip.Substring(0, 63);
                 _notifyIcon.Text = tip;
             }
         }
 
-        private void RefreshChart()
+        public void RefreshUi()
         {
-            const double maxBarHeight = 84.0;
-            long maxMetricVal = 1;
+            DayStat today = _stats.GetOrCreateToday();
+            TxtMkComparison.Text = _stats.GetComparisonVsUsual();
+            TxtStreakDashboard.Text = string.Format("{0} day streak", _stats.GetStreakDays());
 
-            // Find peak metric across all 7 days to scale input bars proportionately
-            for (int i = 0; i < 7; i++)
+            // Today details
+            TxtTodayKeysAlpha.Text = today.KeysAlpha.ToString("N0");
+            TxtTodayKeysOther.Text = today.KeysOther.ToString("N0");
+            TxtTodayClicksLeft.Text = today.ClicksLeft.ToString("N0");
+            TxtTodayClicksRight.Text = today.ClicksRight.ToString("N0");
+            TxtTodayDistance.Text = FormatDistance(today.MouseDistanceMeters);
+            TxtTodayUptime.Text = UptimeService.FormatShort(today.UptimeSeconds);
+
+            // Lifetime summary
+            long lifetimePresses = _stats.GetAllTimePresses();
+            TxtLifetimePresses.Text = string.Format("{0:N0} total presses", lifetimePresses);
+            TxtLifetimeBreakdown.Text = string.Format("{0:N0} A-Z · {1:N0} other · {2:N0} left · {3:N0} right",
+                _stats.AllTimeKeysAlpha, _stats.AllTimeKeysOther, _stats.AllTimeClicksLeft, _stats.AllTimeClicksRight);
+            TxtLifetimeDistance.Text = string.Format("Total mouse distance: {0}", FormatDistance(_stats.AllTimeMouseDistanceMeters));
+            TxtLifetimeUptime.Text = string.Format("Total system uptime: {0}", UptimeService.FormatFull(_stats.AllTimeUptimeSeconds));
+            TxtLifetimeSince.Text = string.Format("since {0:d MMMM yyyy}", _stats.FirstRecordedDate);
+
+            // Lifetime ratio bar
+            if (lifetimePresses > 0)
             {
-                DateTime dt = DateTime.Today.AddDays(i - 6);
-                DayStat stat = _stats.GetDay(dt);
-                if (stat.KeysAlpha > maxMetricVal) maxMetricVal = stat.KeysAlpha;
-                if (stat.KeysOther > maxMetricVal) maxMetricVal = stat.KeysOther;
-                if (stat.ClicksLeft > maxMetricVal) maxMetricVal = stat.ClicksLeft;
-                if (stat.ClicksRight > maxMetricVal) maxMetricVal = stat.ClicksRight;
+                ColRatioKa.Width = new GridLength(Math.Max(0.005, (double)_stats.AllTimeKeysAlpha / lifetimePresses), GridUnitType.Star);
+                ColRatioKo.Width = new GridLength(Math.Max(0.005, (double)_stats.AllTimeKeysOther / lifetimePresses), GridUnitType.Star);
+                ColRatioCl.Width = new GridLength(Math.Max(0.005, (double)_stats.AllTimeClicksLeft / lifetimePresses), GridUnitType.Star);
+                ColRatioCr.Width = new GridLength(Math.Max(0.005, (double)_stats.AllTimeClicksRight / lifetimePresses), GridUnitType.Star);
             }
 
-            // Render each day's 5 bars: Keyboard (A-Z & Other), Mouse (Left & Right), and System Uptime
+            RefreshMkBoxes();
+        }
+
+        // ================= 9 BOXES RENDERING FOR MOUSE & KEYBOARD =================
+        // User requested: "make 4 things bar length separate as compareed to their previous state:
+        // keyboard keys vs other share same length bar, mouse click share same length bar,
+        // systemuptime share its own lenghth bar and mouse travel distance share its own.
+        // give 2 more boxes other than current 7, 1 for max and 1 for min and put a square slight curves in the edges boxes for each day."
+        private void RefreshMkBoxes()
+        {
+            GridNineBoxesMk.Children.Clear();
+
+            // Gather the 9 DayStats: 7 rolling days + MIN + MAX
+            List<DayStat> dayList = new List<DayStat>();
+            List<string> labelList = new List<string>();
+
             for (int i = 0; i < 7; i++)
             {
                 DateTime dt = DateTime.Today.AddDays(i - 6);
-                DayStat stat = _stats.GetDay(dt);
+                dayList.Add(_stats.GetDay(dt));
+                labelList.Add(i == 6 ? "TODAY" : dt.ToString("ddd d").ToUpper());
+            }
+
+            DayStat minStat = _stats.GetMinRecordedDay();
+            DayStat maxStat = _stats.GetMaxRecordedDay();
+
+            dayList.Add(minStat);
+            labelList.Add("MIN");
+
+            dayList.Add(maxStat);
+            labelList.Add("MAX");
+
+            // Compute separate scale ceilings for the 4 categories across all displayed days:
+            long maxKeys = 1;
+            long maxClicks = 1;
+            double maxDist = 1.0;
+
+            foreach (DayStat s in dayList)
+            {
+                if (s.KeysAlpha > maxKeys) maxKeys = s.KeysAlpha;
+                if (s.KeysOther > maxKeys) maxKeys = s.KeysOther;
+                if (s.ClicksLeft > maxClicks) maxClicks = s.ClicksLeft;
+                if (s.ClicksRight > maxClicks) maxClicks = s.ClicksRight;
+                if (s.MouseDistanceMeters > maxDist) maxDist = s.MouseDistanceMeters;
+            }
+
+            const double maxBarH = 82.0;
+
+            for (int i = 0; i < 9; i++)
+            {
+                DayStat stat = dayList[i];
+                string label = labelList[i];
                 bool isToday = (i == 6);
+                bool isSpecial = (i >= 7);
 
-                // Day initial (e.g. M, T, W, T, F, S, S)
-                string dayLetter = dt.ToString("ddd").Substring(0, 1).ToUpper();
-                _barDays[i].Text = dayLetter;
-
-                if (isToday)
+                // Create outer rounded box
+                Border card = new Border
                 {
-                    _barDays[i].Foreground = new SolidColorBrush(Colors.White);
-                    _barDays[i].FontWeight = FontWeights.Bold;
-                }
-                else
+                    Background = (SolidColorBrush)FindResource(isToday ? "CardHoverBrush" : "CardBrush"),
+                    BorderBrush = isToday ? (SolidColorBrush)FindResource("BrushKeysAlpha") :
+                                  isSpecial ? (SolidColorBrush)FindResource("BrushUptime") :
+                                  (SolidColorBrush)FindResource("BorderBrush"),
+                    BorderThickness = new Thickness(isToday ? 1.5 : 1),
+                    CornerRadius = new CornerRadius(8),
+                    Margin = new Thickness(2, 0, 2, 0),
+                    ClipToBounds = true
+                };
+
+                Grid cardInner = new Grid();
+                cardInner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(20) }); // Title
+                cardInner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(88) }); // 4 categories (6 bars)
+                cardInner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(20) }); // Footer
+
+                // Header
+                TextBlock txtTitle = new TextBlock
                 {
-                    _barDays[i].Foreground = (SolidColorBrush)FindResource("TextSubtleBrush");
-                    _barDays[i].FontWeight = FontWeights.Normal;
-                }
+                    Text = label,
+                    FontSize = 9.5,
+                    FontWeight = (isToday || isSpecial) ? FontWeights.Bold : FontWeights.Normal,
+                    Foreground = isToday ? (SolidColorBrush)FindResource("BrushKeysAlpha") :
+                                 isSpecial ? (SolidColorBrush)FindResource("BrushUptime") :
+                                 (SolidColorBrush)FindResource("TextSubtleBrush"),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetRow(txtTitle, 0);
+                cardInner.ControlsAdd(txtTitle);
 
-                // 4 input bar heights scaled to peak count
-                double kaH = stat.KeysAlpha > 0 ? Math.Max(4.0, ((double)stat.KeysAlpha / maxMetricVal) * maxBarHeight) : 0;
-                double koH = stat.KeysOther > 0 ? Math.Max(4.0, ((double)stat.KeysOther / maxMetricVal) * maxBarHeight) : 0;
-                double clH = stat.ClicksLeft > 0 ? Math.Max(4.0, ((double)stat.ClicksLeft / maxMetricVal) * maxBarHeight) : 0;
-                double crH = stat.ClicksRight > 0 ? Math.Max(4.0, ((double)stat.ClicksRight / maxMetricVal) * maxBarHeight) : 0;
+                // 6 Bars across 4 independent scaling categories
+                StackPanel pnlBars = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Bottom
+                };
 
-                // Uptime bar scaled to 24 hours (86,400 seconds)
-                double upH = stat.UptimeSeconds > 0 ? Math.Max(4.0, ((double)stat.UptimeSeconds / 86400.0) * maxBarHeight) : 0;
+                // 1. Keyboard (A-Z & Other share maxKeys scale)
+                double kaH = stat.KeysAlpha > 0 ? Math.Max(3.0, (stat.KeysAlpha / (double)maxKeys) * maxBarH) : 0;
+                double koH = stat.KeysOther > 0 ? Math.Max(3.0, (stat.KeysOther / (double)maxKeys) * maxBarH) : 0;
+                pnlBars.Children.Add(CreateBarTrack("BrushKeysAlpha", kaH, 1.5));
+                pnlBars.Children.Add(CreateBarTrack("BrushKeysOther", koH, 3.5));
 
-                _barKeysAlpha[i].Height = kaH;
-                _barKeysOther[i].Height = koH;
-                _barClicksLeft[i].Height = clH;
-                _barClicksRight[i].Height = crH;
-                _barUptime[i].Height = upH;
+                // 2. Mouse Clicks (Left & Right share maxClicks scale)
+                double clH = stat.ClicksLeft > 0 ? Math.Max(3.0, (stat.ClicksLeft / (double)maxClicks) * maxBarH) : 0;
+                double crH = stat.ClicksRight > 0 ? Math.Max(3.0, (stat.ClicksRight / (double)maxClicks) * maxBarH) : 0;
+                pnlBars.Children.Add(CreateBarTrack("BrushClicksLeft", clH, 1.5));
+                pnlBars.Children.Add(CreateBarTrack("BrushClicksRight", crH, 3.5));
 
-                // Tooltip showing full detailed day stats including system uptime
-                _dayCols[i].ToolTip = string.Format(
-                    "{0:dddd, d MMMM}\n─────────────────────────\nKeyboard: {1:N0}\n  • A-Z Keys:    {2:N0}\n  • Other Keys:  {3:N0}\n─────────────────────────\nMouse:    {4:N0}\n  • Left Click:  {5:N0}\n  • Right Click: {6:N0}\n─────────────────────────\nSystem Uptime:   {7}\n─────────────────────────\nTotal Presses:   {8:N0}",
-                    dt, stat.TotalKeys, stat.KeysAlpha, stat.KeysOther, stat.TotalClicks, stat.ClicksLeft, stat.ClicksRight,
-                    UptimeService.FormatShort(stat.UptimeSeconds), stat.Total);
+                // 3. System Uptime (Own scale: 24h = 86400s)
+                double upH = stat.UptimeSeconds > 0 ? Math.Max(3.0, (stat.UptimeSeconds / 86400.0) * maxBarH) : 0;
+                pnlBars.Children.Add(CreateBarTrack("BrushUptime", upH, 3.5));
+
+                // 4. Mouse Distance (Own scale: maxDist)
+                double distH = stat.MouseDistanceMeters > 0 ? Math.Max(3.0, (stat.MouseDistanceMeters / maxDist) * maxBarH) : 0;
+                pnlBars.Children.Add(CreateBarTrack("BrushDistance", distH, 0));
+
+                Grid.SetRow(pnlBars, 1);
+                cardInner.ControlsAdd(pnlBars);
+
+                // Footer metric
+                TextBlock txtFooter = new TextBlock
+                {
+                    Text = stat.TotalPresses > 0 ? stat.TotalPresses.ToString("N0") : "-",
+                    FontSize = 9.5,
+                    Foreground = (SolidColorBrush)FindResource("TextMutedBrush"),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetRow(txtFooter, 2);
+                cardInner.ControlsAdd(txtFooter);
+
+                card.Child = cardInner;
+
+                // Tooltip
+                card.ToolTip = string.Format(
+                    "{0} ({1})\n─────────────────────────\nKeyboard: {2:N0}\n  • A-Z:       {3:N0}\n  • Other:     {4:N0}\n─────────────────────────\nMouse Clicks: {5:N0}\n  • Left:      {6:N0}\n  • Right:     {7:N0}\n─────────────────────────\nUptime:        {8}\nDistance:      {9}\n─────────────────────────\nTotal Presses: {10:N0}",
+                    label, stat.Date, stat.TotalKeys, stat.KeysAlpha, stat.KeysOther, stat.TotalClicks,
+                    stat.ClicksLeft, stat.ClicksRight, UptimeService.FormatShort(stat.UptimeSeconds),
+                    FormatDistance(stat.MouseDistanceMeters), stat.TotalPresses);
+
+                Grid.SetColumn(card, i);
+                GridNineBoxesMk.Children.Add(card);
             }
         }
 
+        // ================= 9 BOXES RENDERING FOR NETWORK DATA =================
+        // User requested: "give me a bar graph like for m&k which show only 3 bars per day for download, upload and total and with min and max of recorded days"
+        private void RefreshNetworkBoxes()
+        {
+            GridNineBoxesNet.Children.Clear();
+
+            List<DayStat> dayList = new List<DayStat>();
+            List<string> labelList = new List<string>();
+
+            for (int i = 0; i < 7; i++)
+            {
+                DateTime dt = DateTime.Today.AddDays(i - 6);
+                dayList.Add(_stats.GetDay(dt));
+                labelList.Add(i == 6 ? "TODAY" : dt.ToString("ddd d").ToUpper());
+            }
+
+            DayStat minNet = _stats.GetMinRecordedNetworkDay();
+            DayStat maxNet = _stats.GetMaxRecordedNetworkDay();
+
+            dayList.Add(minNet);
+            labelList.Add("MIN");
+
+            dayList.Add(maxNet);
+            labelList.Add("MAX");
+
+            long maxBytes = 1;
+            foreach (DayStat s in dayList)
+            {
+                if (s.TotalBytes > maxBytes) maxBytes = s.TotalBytes;
+            }
+
+            const double maxBarH = 82.0;
+
+            for (int i = 0; i < 9; i++)
+            {
+                DayStat stat = dayList[i];
+                string label = labelList[i];
+                bool isToday = (i == 6);
+                bool isSpecial = (i >= 7);
+
+                Border card = new Border
+                {
+                    Background = (SolidColorBrush)FindResource(isToday ? "CardHoverBrush" : "CardBrush"),
+                    BorderBrush = isToday ? (SolidColorBrush)FindResource("BrushDownload") :
+                                  isSpecial ? (SolidColorBrush)FindResource("BrushUptime") :
+                                  (SolidColorBrush)FindResource("BorderBrush"),
+                    BorderThickness = new Thickness(isToday ? 1.5 : 1),
+                    CornerRadius = new CornerRadius(8),
+                    Margin = new Thickness(2, 0, 2, 0),
+                    ClipToBounds = true
+                };
+
+                Grid cardInner = new Grid();
+                cardInner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(20) });
+                cardInner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(88) });
+                cardInner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(20) });
+
+                TextBlock txtTitle = new TextBlock
+                {
+                    Text = label,
+                    FontSize = 9.5,
+                    FontWeight = (isToday || isSpecial) ? FontWeights.Bold : FontWeights.Normal,
+                    Foreground = isToday ? (SolidColorBrush)FindResource("BrushDownload") :
+                                 isSpecial ? (SolidColorBrush)FindResource("BrushUptime") :
+                                 (SolidColorBrush)FindResource("TextSubtleBrush"),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetRow(txtTitle, 0);
+                cardInner.ControlsAdd(txtTitle);
+
+                // 3 Bars: Download, Upload, Total
+                StackPanel pnlBars = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Bottom
+                };
+
+                double downH = stat.DownloadBytes > 0 ? Math.Max(3.0, (stat.DownloadBytes / (double)maxBytes) * maxBarH) : 0;
+                double upH = stat.UploadBytes > 0 ? Math.Max(3.0, (stat.UploadBytes / (double)maxBytes) * maxBarH) : 0;
+                double totalH = stat.TotalBytes > 0 ? Math.Max(3.0, (stat.TotalBytes / (double)maxBytes) * maxBarH) : 0;
+
+                pnlBars.Children.Add(CreateBarTrack("BrushDownload", downH, 2.5, 7.5));
+                pnlBars.Children.Add(CreateBarTrack("BrushUpload", upH, 2.5, 7.5));
+                pnlBars.Children.Add(CreateBarTrack("BrushUptime", totalH, 0, 7.5));
+
+                Grid.SetRow(pnlBars, 1);
+                cardInner.ControlsAdd(pnlBars);
+
+                TextBlock txtFooter = new TextBlock
+                {
+                    Text = stat.TotalBytes > 0 ? NetworkMonitorService.FormatBytes(stat.TotalBytes) : "-",
+                    FontSize = 8.5,
+                    Foreground = (SolidColorBrush)FindResource("TextMutedBrush"),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetRow(txtFooter, 2);
+                cardInner.ControlsAdd(txtFooter);
+
+                card.Child = cardInner;
+
+                card.ToolTip = string.Format(
+                    "{0} ({1})\n─────────────────────────\nDownload: {2}\nUpload:   {3}\n─────────────────────────\nTotal:    {4}",
+                    label, stat.Date, NetworkMonitorService.FormatBytes(stat.DownloadBytes),
+                    NetworkMonitorService.FormatBytes(stat.UploadBytes), NetworkMonitorService.FormatBytes(stat.TotalBytes));
+
+                Grid.SetColumn(card, i);
+                GridNineBoxesNet.Children.Add(card);
+            }
+
+            TxtNetSpeedHeader.Text = string.Format("↑ {0} · ↓ {1}",
+                NetworkMonitorService.FormatSpeed(_networkService.CurrentUploadSpeed),
+                NetworkMonitorService.FormatSpeed(_networkService.CurrentDownloadSpeed));
+
+            RefreshNetworkAppsList();
+        }
+
+        private Border CreateBarTrack(string brushResource, double fillHeight, double rightMargin, double width = 5.0)
+        {
+            Border track = new Border
+            {
+                Width = width,
+                Height = 84,
+                Background = (SolidColorBrush)FindResource("BarTrackBrush"),
+                CornerRadius = new CornerRadius(1.5),
+                ClipToBounds = true,
+                Margin = new Thickness(0, 0, rightMargin, 0)
+            };
+
+            Border fill = new Border
+            {
+                Height = fillHeight,
+                Background = (SolidColorBrush)FindResource(brushResource),
+                VerticalAlignment = VerticalAlignment.Bottom,
+                CornerRadius = new CornerRadius(1.5)
+            };
+
+            track.Child = fill;
+            return track;
+        }
+
+        // ================= ACTIVE WINDOW PROGRAMS UI =================
+        // User requested: "make it record active window programs like chrome, file explorer, vlc player etc.
+        // make sure to record program name not tab name else chrome will have many windows based on tab name.
+        // give this also a bar like thing just like keyboard and mouse with 5 bar will be there for top 5 active windows.
+        // here do not show max and min but give me a detailed box down there which save overall a program used time for all programs."
+        private void RefreshActiveProgramsUi()
+        {
+            DayStat today = _stats.GetOrCreateToday();
+
+            // 1. Top 5 programs for today
+            PnlTop5Apps.Children.Clear();
+            var sortedToday = new List<KeyValuePair<string, long>>(today.AppDurations);
+            sortedToday.Sort((a, b) => b.Value.CompareTo(a.Value));
+
+            long maxSecs = sortedToday.Count > 0 ? sortedToday[0].Value : 1;
+            int countTop = Math.Min(5, sortedToday.Count);
+
+            string[] barColors = new string[] { "#35caa4", "#38bdf8", "#a855f7", "#f59e0b", "#ec4899" };
+
+            if (countTop == 0)
+            {
+                PnlTop5Apps.Children.Add(new TextBlock { Text = "No program activity recorded yet today.", Foreground = (SolidColorBrush)FindResource("TextMutedBrush"), FontSize = 12 });
+            }
+            else
+            {
+                for (int i = 0; i < countTop; i++)
+                {
+                    var kv = sortedToday[i];
+                    double pct = (double)kv.Value / maxSecs;
+
+                    Grid row = new Grid { Margin = new Thickness(0, 3, 0, 5) };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(80) });
+
+                    TextBlock txtName = new TextBlock
+                    {
+                        Text = string.Format("{0}. {1}", i + 1, kv.Key),
+                        Foreground = Brushes.White,
+                        FontWeight = FontWeights.SemiBold,
+                        FontSize = 12,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    };
+                    Grid.SetColumn(txtName, 0);
+                    row.Children.Add(txtName);
+
+                    Border barContainer = new Border
+                    {
+                        Height = 12,
+                        Background = (SolidColorBrush)FindResource("BarTrackBrush"),
+                        CornerRadius = new CornerRadius(3),
+                        ClipToBounds = true,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(8, 0, 8, 0)
+                    };
+                    Border barFill = new Border
+                    {
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        Background = (Brush)new BrushConverter().ConvertFromString(barColors[i % barColors.Length]),
+                        CornerRadius = new CornerRadius(3),
+                        Width = Math.Max(6, pct * 400.0)
+                    };
+                    barContainer.Child = barFill;
+                    Grid.SetColumn(barContainer, 1);
+                    row.Children.Add(barContainer);
+
+                    TextBlock txtTime = new TextBlock
+                    {
+                        Text = ActiveWindowService.FormatDuration(kv.Value),
+                        Foreground = (SolidColorBrush)FindResource("TextMutedBrush"),
+                        FontSize = 12,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    Grid.SetColumn(txtTime, 2);
+                    row.Children.Add(txtTime);
+
+                    PnlTop5Apps.Children.Add(row);
+                }
+            }
+
+            // 2. All programs detailed list
+            RefreshAllProgramsList();
+        }
+
+        private void RefreshAllProgramsList()
+        {
+            PnlAllAppsList.Children.Clear();
+            string filter = TxtFilterApps != null ? TxtFilterApps.Text.Trim().ToLowerInvariant() : "";
+
+            var allApps = new List<KeyValuePair<string, long>>(_stats.AllTimeAppDurations);
+            allApps.Sort((a, b) => b.Value.CompareTo(a.Value));
+
+            DayStat today = _stats.GetOrCreateToday();
+
+            foreach (var kv in allApps)
+            {
+                if (!string.IsNullOrEmpty(filter) && !kv.Key.ToLowerInvariant().Contains(filter)) continue;
+
+                long todayTime = today.AppDurations.ContainsKey(kv.Key) ? today.AppDurations[kv.Key] : 0;
+
+                Grid row = new Grid { Margin = new Thickness(0, 4, 0, 4) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(220) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+
+                TextBlock txtName = new TextBlock { Text = kv.Key, Foreground = Brushes.White, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+                Grid.SetColumn(txtName, 0);
+                row.Children.Add(txtName);
+
+                TextBlock txtToday = new TextBlock { Text = string.Format("Today: {0}", ActiveWindowService.FormatDuration(todayTime)), Foreground = (SolidColorBrush)FindResource("BrushKeysAlpha"), FontSize = 12 };
+                Grid.SetColumn(txtToday, 1);
+                row.Children.Add(txtToday);
+
+                TextBlock txtAllTime = new TextBlock { Text = string.Format("Total: {0}", ActiveWindowService.FormatDuration(kv.Value)), Foreground = (SolidColorBrush)FindResource("TextMutedBrush"), FontSize = 12 };
+                Grid.SetColumn(txtAllTime, 2);
+                row.Children.Add(txtAllTime);
+
+                PnlAllAppsList.Children.Add(row);
+            }
+        }
+
+        private void RefreshNetworkAppsList()
+        {
+            PnlNetworkAppsList.Children.Clear();
+            DayStat today = _stats.GetOrCreateToday();
+
+            var appList = new List<string>();
+            foreach (var k in today.AppDownloads.Keys) if (!appList.Contains(k)) appList.Add(k);
+            foreach (var k in today.AppUploads.Keys) if (!appList.Contains(k)) appList.Add(k);
+
+            appList.Sort((a, b) =>
+            {
+                long totalA = (today.AppDownloads.ContainsKey(a) ? today.AppDownloads[a] : 0) + (today.AppUploads.ContainsKey(a) ? today.AppUploads[a] : 0);
+                long totalB = (today.AppDownloads.ContainsKey(b) ? today.AppDownloads[b] : 0) + (today.AppUploads.ContainsKey(b) ? today.AppUploads[b] : 0);
+                return totalB.CompareTo(totalA);
+            });
+
+            if (appList.Count == 0)
+            {
+                PnlNetworkAppsList.Children.Add(new TextBlock { Text = "No per-process network I/O activity sampled yet.", Foreground = (SolidColorBrush)FindResource("TextMutedBrush"), FontSize = 12 });
+                return;
+            }
+
+            foreach (string app in appList)
+            {
+                long dl = today.AppDownloads.ContainsKey(app) ? today.AppDownloads[app] : 0;
+                long ul = today.AppUploads.ContainsKey(app) ? today.AppUploads[app] : 0;
+                long tot = dl + ul;
+
+                Grid row = new Grid { Margin = new Thickness(0, 4, 0, 4) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+
+                TextBlock txtName = new TextBlock { Text = app, Foreground = Brushes.White, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+                Grid.SetColumn(txtName, 0);
+                row.Children.Add(txtName);
+
+                TextBlock txtDl = new TextBlock { Text = string.Format("↓ {0}", NetworkMonitorService.FormatBytes(dl)), Foreground = (SolidColorBrush)FindResource("BrushDownload"), FontSize = 12 };
+                Grid.SetColumn(txtDl, 1);
+                row.Children.Add(txtDl);
+
+                TextBlock txtUl = new TextBlock { Text = string.Format("↑ {0}", NetworkMonitorService.FormatBytes(ul)), Foreground = (SolidColorBrush)FindResource("BrushUpload"), FontSize = 12 };
+                Grid.SetColumn(txtUl, 2);
+                row.Children.Add(txtUl);
+
+                TextBlock txtTot = new TextBlock { Text = string.Format("Total: {0}", NetworkMonitorService.FormatBytes(tot)), Foreground = (SolidColorBrush)FindResource("BrushUptime"), FontSize = 12 };
+                Grid.SetColumn(txtTot, 3);
+                row.Children.Add(txtTot);
+
+                PnlNetworkAppsList.Children.Add(row);
+            }
+        }
+
+        // ================= OVERLAY CONFIGURATION SYNC =================
+        private void LoadOverlaySettingsUi()
+        {
+            if (_stats.Overlay == null) _stats.Overlay = new OverlayConfig();
+            var o = _stats.Overlay;
+
+            ChkEnableOverlay.IsChecked = o.ShowOverlay;
+            ChkShowCpu.IsChecked = o.ShowCpu;
+            ChkShowRam.IsChecked = o.ShowRam;
+            ChkShowUpload.IsChecked = o.ShowUpload;
+            ChkShowDownload.IsChecked = o.ShowDownload;
+
+            SliderFontSize.Value = o.FontSize;
+            TxtFontSizeLabel.Text = string.Format("{0:F0} pt", o.FontSize);
+
+            TxtColorCpu.Text = o.ColorCpu;
+            TxtColorRam.Text = o.ColorRam;
+            TxtColorUpload.Text = o.ColorUpload;
+            TxtColorDownload.Text = o.ColorDownload;
+
+            BtnLockOverlay.Content = o.IsLocked ? "Unlock Position" : "Lock Position";
+        }
+
+        private void OverlaySettingChanged(object sender, RoutedEventArgs e)
+        {
+            if (_stats.Overlay == null) _stats.Overlay = new OverlayConfig();
+            var o = _stats.Overlay;
+
+            o.ShowOverlay = ChkEnableOverlay.IsChecked == true;
+            o.ShowCpu = ChkShowCpu.IsChecked == true;
+            o.ShowRam = ChkShowRam.IsChecked == true;
+            o.ShowUpload = ChkShowUpload.IsChecked == true;
+            o.ShowDownload = ChkShowDownload.IsChecked == true;
+
+            _isDirty = true;
+            if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+        }
+
+        private void CmbFontFamily_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            ComboBoxItem item = CmbFontFamily.SelectedItem as ComboBoxItem;
+            if (item != null && _stats.Overlay != null)
+            {
+                _stats.Overlay.FontFamily = item.Content.ToString();
+                _isDirty = true;
+                if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+            }
+        }
+
+        private void SliderFontSize_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+        {
+            if (TxtFontSizeLabel != null) TxtFontSizeLabel.Text = string.Format("{0:F0} pt", e.NewValue);
+            if (_stats.Overlay != null)
+            {
+                _stats.Overlay.FontSize = e.NewValue;
+                _isDirty = true;
+                if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+            }
+        }
+
+        private void ColorSettingChanged(object sender, TextChangedEventArgs e)
+        {
+            if (_stats.Overlay == null) return;
+            if (TxtColorCpu != null) _stats.Overlay.ColorCpu = TxtColorCpu.Text.Trim();
+            if (TxtColorRam != null) _stats.Overlay.ColorRam = TxtColorRam.Text.Trim();
+            if (TxtColorUpload != null) _stats.Overlay.ColorUpload = TxtColorUpload.Text.Trim();
+            if (TxtColorDownload != null) _stats.Overlay.ColorDownload = TxtColorDownload.Text.Trim();
+
+            _isDirty = true;
+            if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+        }
+
+        private void BtnDockOverlay_Click(object sender, RoutedEventArgs e)
+        {
+            if (_overlayWindow != null) _overlayWindow.DockToTaskbar();
+        }
+
+        private void BtnToggleLockOverlay_Click(object sender, RoutedEventArgs e)
+        {
+            if (_stats.Overlay != null)
+            {
+                _stats.Overlay.IsLocked = !_stats.Overlay.IsLocked;
+                BtnLockOverlay.Content = _stats.Overlay.IsLocked ? "Unlock Position" : "Lock Position";
+                _isDirty = true;
+                if (_overlayWindow != null) _overlayWindow.ApplyConfig();
+            }
+        }
+
+        // ================= NAVIGATION TABS =================
+        private void TabBtn_Click(object sender, RoutedEventArgs e)
+        {
+            ViewMouseKeyboard.Visibility = TabBtnMk.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            ViewActivePrograms.Visibility = TabBtnApps.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            ViewNetworkData.Visibility = TabBtnNet.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            ViewOverlaySettings.Visibility = TabBtnOverlay.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+
+            if (ViewMouseKeyboard.Visibility == Visibility.Visible) RefreshMkBoxes();
+            if (ViewActivePrograms.Visibility == Visibility.Visible) RefreshActiveProgramsUi();
+            if (ViewNetworkData.Visibility == Visibility.Visible) RefreshNetworkBoxes();
+        }
+
+        private void TxtFilterApps_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            RefreshAllProgramsList();
+        }
+
+        private static string FormatDistance(double meters)
+        {
+            if (meters < 1000) return string.Format("{0:F0} m", meters);
+            return string.Format("{0:F2} km", meters / 1000.0);
+        }
+
+        // ================= TRAY & WINDOW LIFECYCLE =================
         private void InitTrayIcon()
         {
             _notifyIcon = new Forms.NotifyIcon();
-            _notifyIcon.Text = "Mouse and Key Press Counter";
+            _notifyIcon.Text = "System Recorder";
 
             try
             {
                 string iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Resources", "app.ico");
-                if (File.Exists(iconPath))
-                {
-                    _notifyIcon.Icon = new Icon(iconPath);
-                }
-                else
-                {
-                    _notifyIcon.Icon = SystemIcons.Application;
-                }
+                if (File.Exists(iconPath)) _notifyIcon.Icon = new DrawingIcon(iconPath);
+                else _notifyIcon.Icon = DrawingSystemIcons.Application;
             }
-            catch
-            {
-                _notifyIcon.Icon = SystemIcons.Application;
-            }
+            catch { _notifyIcon.Icon = DrawingSystemIcons.Application; }
 
-            // Context Menu
             Forms.ContextMenu menu = new Forms.ContextMenu();
-            menu.MenuItems.Add(new Forms.MenuItem("Open Counter", delegate(object s, EventArgs e) { ShowWindow(); }));
-            menu.MenuItems.Add(new Forms.MenuItem("Settings", delegate(object s, EventArgs e) { ShowWindow(); OpenSettings(); }));
+            menu.MenuItems.Add(new Forms.MenuItem("Open System Recorder", delegate(object s, EventArgs e) { ShowWindow(); }));
+            menu.MenuItems.Add(new Forms.MenuItem("Dock Taskbar Overlay", delegate(object s, EventArgs e) { if (_overlayWindow != null) _overlayWindow.DockToTaskbar(); }));
             menu.MenuItems.Add("-");
             menu.MenuItems.Add(new Forms.MenuItem("Exit", delegate(object s, EventArgs e) { ExitApplication(); }));
 
             _notifyIcon.ContextMenu = menu;
             _notifyIcon.Visible = true;
-
             _notifyIcon.DoubleClick += delegate(object s, EventArgs e) { ShowWindow(); };
             _notifyIcon.Click += delegate(object s, EventArgs e)
             {
-                Forms.MouseEventArgs me = e as Forms.MouseEventArgs;
-                if (me != null && me.Button == Forms.MouseButtons.Left)
-                {
-                    ShowWindow();
-                }
+                var me = e as Forms.MouseEventArgs;
+                if (me != null && me.Button == Forms.MouseButtons.Left) ShowWindow();
             };
         }
 
@@ -370,70 +932,35 @@ namespace MouseAndKeyCounter
 
         private void Header_MouseDown(object sender, MouseButtonEventArgs e)
         {
-            if (e.ChangedButton == MouseButton.Left)
-            {
-                DragMove();
-            }
+            if (e.ChangedButton == MouseButton.Left) DragMove();
         }
 
-        private void BtnMinimize_Click(object sender, RoutedEventArgs e)
-        {
-            Hide();
-        }
+        private void BtnMinimize_Click(object sender, RoutedEventArgs e) { Hide(); }
 
         private void BtnClose_Click(object sender, RoutedEventArgs e)
         {
             Hide();
             if (_notifyIcon != null)
             {
-                _notifyIcon.ShowBalloonTip(1500, "Mouse and Key Press Counter", "The counter is still running in the tray.", Forms.ToolTipIcon.Info);
+                _notifyIcon.ShowBalloonTip(1500, "System Recorder", "Running in the tray. Double-click tray icon or taskbar overlay to restore.", Forms.ToolTipIcon.Info);
             }
         }
 
         private void BtnGear_Click(object sender, RoutedEventArgs e)
         {
-            ToggleSettings();
-        }
-
-        private void ToggleSettings()
-        {
-            if (SettingsOverlay.Visibility == Visibility.Visible)
-            {
-                SettingsOverlay.Visibility = Visibility.Collapsed;
-            }
-            else
-            {
-                OpenSettings();
-            }
-        }
-
-        private void OpenSettings()
-        {
-            DayStat today = _stats.GetOrCreateToday();
-            TxtSettingsKeys.Text = string.Format("{0:N0} keys ({1:N0} A-Z · {2:N0} other)",
-                _stats.GetAllTimeKeys(), _stats.AllTimeKeysAlpha, _stats.AllTimeKeysOther);
-            TxtSettingsClicks.Text = string.Format("{0:N0} clicks ({1:N0} left · {2:N0} right)",
-                _stats.GetAllTimeClicks(), _stats.AllTimeClicksLeft, _stats.AllTimeClicksRight);
-            TxtSettingsUptime.Text = string.Format("{0} total ({1} today)",
-                UptimeService.FormatFull(_stats.GetAllTimeUptimeSeconds()),
-                UptimeService.FormatShort(today.UptimeSeconds));
-            UpdateStartupUi(_stats.StartWithWindows);
-            SettingsOverlay.Visibility = Visibility.Visible;
+            SettingsOverlay.Visibility = SettingsOverlay.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void SettingsOverlay_MouseDown(object sender, MouseButtonEventArgs e)
         {
-            if (e.OriginalSource == SettingsOverlay)
-            {
-                SettingsOverlay.Visibility = Visibility.Collapsed;
-            }
+            if (e.OriginalSource == SettingsOverlay) SettingsOverlay.Visibility = Visibility.Collapsed;
         }
 
         private void BtnRestartKeys_Click(object sender, RoutedEventArgs e)
         {
             _pendingResetType = "keys";
             TxtConfirmTitle.Text = "Restart Key Count?";
-            TxtConfirmMessage.Text = "Are you sure you want to restart all keystroke counts (A-Z and other keys) to 0? This cannot be undone.";
+            TxtConfirmMessage.Text = "Reset all keystroke counts to 0? This cannot be undone.";
             ConfirmModal.Visibility = Visibility.Visible;
         }
 
@@ -441,7 +968,7 @@ namespace MouseAndKeyCounter
         {
             _pendingResetType = "clicks";
             TxtConfirmTitle.Text = "Restart Click Count?";
-            TxtConfirmMessage.Text = "Are you sure you want to restart all mouse click counts (left and right clicks) to 0? This cannot be undone.";
+            TxtConfirmMessage.Text = "Reset all mouse click counts to 0? This cannot be undone.";
             ConfirmModal.Visibility = Visibility.Visible;
         }
 
@@ -492,20 +1019,9 @@ namespace MouseAndKeyCounter
 
         private void UpdateStartupUi(bool isEnabled)
         {
-            if (isEnabled)
-            {
-                IndicatorStartup.Visibility = Visibility.Visible;
-                IconStartup.Fill = (SolidColorBrush)FindResource("BrushKeysAlpha");
-                TxtStartupLabel.Foreground = (SolidColorBrush)FindResource("BrushKeysAlpha");
-                TxtStartupStatus.Text = "On";
-            }
-            else
-            {
-                IndicatorStartup.Visibility = Visibility.Collapsed;
-                IconStartup.Fill = (SolidColorBrush)FindResource("TextMutedBrush");
-                TxtStartupLabel.Foreground = (SolidColorBrush)FindResource("TextPrimaryBrush");
-                TxtStartupStatus.Text = "Off";
-            }
+            if (IndicatorStartup != null) IndicatorStartup.Visibility = isEnabled ? Visibility.Visible : Visibility.Collapsed;
+            if (TxtStartupLabel != null) TxtStartupLabel.Foreground = isEnabled ? (SolidColorBrush)FindResource("BrushKeysAlpha") : (SolidColorBrush)FindResource("TextMutedBrush");
+            if (TxtStartupStatus != null) TxtStartupStatus.Text = isEnabled ? "On" : "Off";
         }
 
         private void BtnExit_Click(object sender, RoutedEventArgs e)
@@ -518,9 +1034,15 @@ namespace MouseAndKeyCounter
             _isExplicitExit = true;
 
             if (_uiTimer != null) _uiTimer.Stop();
-            if (_uptimeTimer != null) _uptimeTimer.Stop();
+            if (_secondTimer != null) _secondTimer.Stop();
             if (_autoSaveTimer != null) _autoSaveTimer.Stop();
             if (_hookService != null) _hookService.Dispose();
+
+            if (_overlayWindow != null)
+            {
+                _overlayWindow.Close();
+                _overlayWindow = null;
+            }
 
             if (_notifyIcon != null)
             {
@@ -540,6 +1062,14 @@ namespace MouseAndKeyCounter
                 e.Cancel = true;
                 Hide();
             }
+        }
+    }
+
+    internal static class ControlExtensions
+    {
+        public static void ControlsAdd(this Grid grid, UIElement element)
+        {
+            grid.Children.Add(element);
         }
     }
 }

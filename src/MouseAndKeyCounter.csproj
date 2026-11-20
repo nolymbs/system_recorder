@@ -59,6 +59,10 @@
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>
+    <Page Include="TaskbarOverlayWindow.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
     <Compile Include="App.xaml.cs">
       <DependentUpon>App.xaml</DependentUpon>
       <SubType>Code</SubType>
@@ -67,11 +71,18 @@
       <DependentUpon>MainWindow.xaml</DependentUpon>
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="TaskbarOverlayWindow.xaml.cs">
+      <DependentUpon>TaskbarOverlayWindow.xaml</DependentUpon>
+      <SubType>Code</SubType>
+    </Compile>
     <Compile Include="Models\StatsData.cs" />
     <Compile Include="Services\GlobalHookService.cs" />
     <Compile Include="Services\StorageService.cs" />
     <Compile Include="Services\StartupService.cs" />
     <Compile Include="Services\UptimeService.cs" />
+    <Compile Include="Services\ActiveWindowService.cs" />
+    <Compile Include="Services\NetworkMonitorService.cs" />
+    <Compile Include="Services\SystemMetricsService.cs" />
   </ItemGroup>
 
   <ItemGroup>

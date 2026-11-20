@@ -1,97 +1,104 @@
-# Mouse and Key Press Counter
+# System Recorder (Mouse, Key, Window & Network Monitor)
 
-A sleek, modern, dark-themed Windows productivity application that tracks your daily and all-time **keystrokes**, **mouse clicks**, and **system uptime** with separate daily bars for **A-Z keys vs. other keys**, **left clicks vs. right clicks**, and **daily uptime**.
+A powerful, dark-themed Windows productivity application and hardware monitor that tracks your daily and lifetime **keystrokes**, **mouse clicks**, **mouse travel distance**, **system uptime**, **active application usage**, and **network data transfer (download, upload, total)**. It features an interactive wide dashboard, 9-box daily comparative analytics (7 days + MIN + MAX), and a customizable **Taskbar Speed & System Overlay** displaying real-time upload/download speeds, CPU%, and RAM% directly above or docked to your Windows taskbar.
 
-![Mouse and Key Press Counter](src/Resources/app.ico)
-
----
-
-## ✨ Features
-
-- **Daily System Uptime Tracking**:
-  - Automatically calculates your PC's active uptime for each day using Windows kernel timers (`GetTickCount64`).
-  - Seamlessly tracks uptime even if the computer was booted before opening the app or left on past midnight.
-  - Visual **Amber Bar** in the daily chart representing uptime relative to a 24-hour day.
-- **2 Input Groups with 4 Bars + 1 Uptime Bar (5 Daily Bars Total)**:
-  - ⌨️ **Keyboard Group**:
-    - **A-Z Keys** (Bright Cyan `#35caa4`): Letters A through Z.
-    - **Other Keys** (Deep Teal `#19786a`): Numbers, Space, Enter, Modifiers, etc.
-  - 🖱️ **Mouse Group**:
-    - **Left Clicks** (Sky Blue `#38bdf8`): Standard left button clicks.
-    - **Right Clicks** (Purple `#a855f7`): Context menu / right button clicks.
-  - ⏱️ **Uptime Group**:
-    - **Daily Uptime** (Warm Amber `#f59e0b`): Visual percentage of the 24-hour day your PC was on.
-- **No Scroll Wheel Moves**:
-  - Scroll wheel rotations are not counted, keeping metrics focused on deliberate clicks and keystrokes.
-- **Interactive Daily Tooltips**:
-  Hovering over any day column displays a full detailed breakdown:
-  ```text
-  Wednesday, 14 November
-  ─────────────────────────
-  Keyboard: 5,412
-    • A-Z Keys:    3,850
-    • Other Keys:  1,562
-  ─────────────────────────
-  Mouse:    1,268
-    • Left Click:  1,020
-    • Right Click:   248
-  ─────────────────────────
-  System Uptime:   8h 24m
-  ─────────────────────────
-  Total Presses:   6,680
-  ```
-- **Privacy First (Zero Logging)**:
-  - Stores **only aggregate numbers and statistics** — *never* records text, typed characters, passwords, or mouse coordinates.
-  - 100% offline; zero telemetry or network calls.
-- **Visual Analytics**:
-  - **Today's Total & Comparisons**: Dynamic calculation (e.g., *presses today · 24% above your usual*).
-  - **Streak Tracker**: Tracks consecutive active days (*X days in a row*).
-  - **Today Breakdown**: Live counts for A-Z keys, other keys, left clicks, right clicks, system uptime today, and personal best day.
-  - **All-Time Section**: Proportional 4-segment ratio progress bar and total lifetime uptime.
-- **Settings Overlay**:
-  - Live overview of all-time keys, clicks, and total uptime.
-  - **Restart the key count** (resets all keyboard keys with confirmation).
-  - **Restart the click count** (resets all mouse clicks with confirmation).
-  - **Start with Windows**: Starts silently in the tray on boot and records immediately.
-  - **Clean Exit**: Flushes stats, unhooks listeners, and closes cleanly.
-- **System Tray Integration**:
-  - Minimizes to the Windows System Tray notification area.
-  - Hover tooltip displays live today counts and uptime.
-  - Single-click or double-click to restore.
+Official Repository: [https://github.com/nolymbs/system_recorder.git](https://github.com/nolymbs/system_recorder.git)
 
 ---
 
-## 🚀 How to Install
+## ✨ Key Features
+
+### 1. 📊 Enlarged Multi-Tab Dashboard & Persistent Live Activity Panel
+- **Expansive ~1120px Dark UI** organized into clean tabs:
+  - 🖱️ **Mouse & Keyboard**: Daily inputs, distance, uptime, and streak analytics.
+  - 🪟 **App Usage**: Top foreground application tracker & detailed duration log.
+  - 🌐 **Network Traffic**: Daily bandwidth consumption & process network transfer.
+  - ⚡ **Taskbar Overlay Settings**: Real-time styling, font, color, and dock controls.
+- **Persistent Live Activity Side Panel**:
+  - Real-time counters updated instantly as you type and move your mouse.
+  - Real-time **Mouse Movement Distance** (meters & kilometers).
+  - Current **Active Foreground Program**.
+  - Live **Internet Speed** (Upload & Download in B/s, KB/s, MB/s).
+  - Live **Hardware Metrics** (CPU% and RAM%).
+
+---
+
+### 2. 🖱️ Mouse Travel Distance Tracking
+- Monitors raw cursor displacement ($dx, dy$) across all monitors in real time.
+- Converts pixel movement to physical meters and kilometers using standard 96 DPI metrics.
+- Provides daily travel distance comparisons and all-time total distance traversed.
+
+---
+
+### 3. 📈 Independent 4-Category Daily Scaling & 9 Rounded Day Cards
+- In the **Mouse & Keyboard** tab, bars are scaled independently per category rather than sharing one global ceiling:
+  1. **Keyboard Keys**: A-Z keys (`#35caa4`) and Other keys (`#19786a`) share their own key scale (`maxKeys`).
+  2. **Mouse Clicks**: Left click (`#38bdf8`) and Right click (`#a855f7`) share their own click scale (`maxClicks`).
+  3. **System Uptime**: Daily uptime (`#f59e0b`) scales against a full 24-hour day (86,400 seconds).
+  4. **Mouse Travel Distance**: Cursor distance (`#ec4899`) scales to its own maximum distance (`maxDist`).
+- **9 Curved Cards**: Displays the last 7 calendar days + **MIN** (lowest recorded day) + **MAX** (highest recorded day), each inside sleek cards with rounded edges (`CornerRadius="8"`).
+- **Zero Scroll Wheel Counting**: Scroll wheel movement is excluded from press counts.
+
+---
+
+### 4. 🪟 Active Window Programs Tracker (Application Names, Not Tab Titles)
+- Accurately captures the foreground application's executable identity (e.g., `Google Chrome`, `File Explorer`, `VLC media player`, `Discord`, `Visual Studio Code`) instead of transient browser tab titles or document names.
+- **Top 5 Active Windows Chart**: Clean horizontal bar chart showing your top 5 most-used programs for the current day.
+- **Detailed All-Programs Box**: Scrollable directory displaying every application's usage duration today and all-time.
+- **Instant Search Filter**: Quickly filter through tracked programs in real time.
+
+---
+
+### 5. 🌐 Network Data Usage & Bandwidth Tracker
+- Tracks cumulative network transfer across all active non-loopback network interfaces:
+  - ⬇️ **Download**
+  - ⬆️ **Upload**
+  - 🔄 **Total Data**
+- **9-Card Daily Network Chart**: 3-bar comparative chart (Download `#38bdf8`, Upload `#a855f7`, Total `#35caa4`) across the last 7 days + **MIN** recorded transfer + **MAX** recorded transfer.
+- **Per-Process Network I/O Sampling**: Measures per-process I/O deltas to identify which foreground or background applications consume the most download and upload bandwidth.
+
+---
+
+### 6. 🚀 Taskbar Internet Speed & Hardware Monitor Overlay
+- Floating/dockable overlay designed to sit on your taskbar (matching `↑: 2.49 KB/s` and `↓: 19.6 KB/s` plus `CPU: X%` and `RAM: Y%`).
+- **Full Customization**:
+  - **Toggles**: Show or hide CPU, RAM, Upload Speed, and Download Speed individually.
+  - **Typography**: Select custom Font Family and adjust Font Size dynamically.
+  - **Individual Colors**: Customize Hex color codes for Upload, Download, CPU, and RAM.
+  - **Taskbar Docking**: Automatically pin right next to your Windows system notification area (`Shell_TrayWnd`), or freely drag and lock position anywhere on your screens.
+  - **Quick Controls**: Double-click the overlay to instantly open the main System Recorder window.
+
+---
+
+### 7. 🛡️ Privacy First & Low Overhead
+- Stores **only aggregated counters and elapsed times** — *never* records keystroke contents, typed passwords, or visited URLs.
+- High-efficiency Win32 kernel hooks (`GetSystemTimes`, `GlobalMemoryStatusEx`, `GetTickCount64`, `GetProcessIoCounters`) consume negligible CPU (<0.2%) and minimal memory.
+- Silent startup support (`--minimized`) starts monitoring immediately on Windows boot without requiring manual opening.
+
+---
+
+## 🚀 How to Install & Run
 
 ### Option 1: Standalone Installer (`Setup.exe`)
-1. Double-click **`Setup.exe`** in the root directory.
-2. Select your desired options:
+1. Double-click **`Setup.exe`** in the repository root.
+2. Select your options:
    - [x] Create Desktop shortcut
    - [x] Create Start Menu shortcut
-   - [x] Start with Windows on startup
+   - [x] Start with Windows on startup (minimized)
    - [x] Launch application after install
-3. Click **Install**. Everything will be installed to `%LOCALAPPDATA%\Programs\MouseAndKeyCounter` and start immediately!
+3. Click **Install**. The application will be installed to `%LOCALAPPDATA%\Programs\MouseAndKeyCounter` and start immediately.
 
-### Option 2: One-Click Script (`Install.bat`)
-Double-click **`Install.bat`**. It will automatically launch the installer.
-
-### Option 3: Portable (No Installation)
-Run the standalone portable binary directly:
-`bin\Release\MouseAndKeyCounter.exe`
-
----
-
-## 🗑️ How to Uninstall
-
-- Run **`Uninstall.bat`** from the project directory, or from `%LOCALAPPDATA%\Programs\MouseAndKeyCounter\Uninstall.bat`.
-- It will cleanly terminate the app, remove shortcuts, and clear the Windows startup registry key.
+### Option 2: Run Portable Binary Directly
+Run `bin\Release\MouseAndKeyCounter.exe`. No installation required.
 
 ---
 
 ## 🛠️ Building from Source
 
-To build from source on any modern Windows machine:
+To compile the application and standalone installer:
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
-This builds both `bin\Release\MouseAndKeyCounter.exe` and the self-contained single-file `Setup.exe`.
+This script automatically compiles:
+1. `bin\Release\MouseAndKeyCounter.exe` (x64 Release WPF Application)
+2. `Setup.exe` (Single-file embedded installer)
