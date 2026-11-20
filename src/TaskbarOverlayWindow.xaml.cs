@@ -1,8 +1,11 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using MouseAndKeyCounter.Models;
 using MouseAndKeyCounter.Services;
 
@@ -17,6 +20,22 @@ namespace MouseAndKeyCounter
             public int Top;
             public int Right;
             public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
         }
 
         [DllImport("user32.dll", SetLastError = true)]
@@ -37,6 +56,30 @@ namespace MouseAndKeyCounter
         [DllImport("user32.dll", SetLastError = true)]
         private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint dwFlags);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(POINT Point);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_NOACTIVATE = 0x08000000;
@@ -45,9 +88,14 @@ namespace MouseAndKeyCounter
         private const uint SWP_NOZORDER = 0x0004;
         private const uint SWP_NOACTIVATE = 0x0010;
 
+        private const uint GA_ROOT = 2;
+        private const uint MONITOR_DEFAULTTONEAREST = 2;
+
         private readonly OverlayConfig _config;
         private readonly Action _openMainWindowAction;
         private int _dockCounter = 0;
+        private DispatcherTimer _visibilityTimer;
+        private bool _isTemporarilyHidden = false;
 
         public TaskbarOverlayWindow(OverlayConfig config, Action openMainWindowAction)
         {
@@ -64,7 +112,7 @@ namespace MouseAndKeyCounter
         {
             try
             {
-                IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
                 int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
                 SetWindowLong(hwnd, GWL_EXSTYLE, exStyle | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
             }
@@ -79,6 +127,12 @@ namespace MouseAndKeyCounter
             {
                 DockToTaskbar();
             }
+
+            // Real-time 300ms monitoring to detect fullscreen games, borderless fullscreen, and obscured taskbar
+            _visibilityTimer = new DispatcherTimer();
+            _visibilityTimer.Interval = TimeSpan.FromMilliseconds(300);
+            _visibilityTimer.Tick += (s, ev) => CheckFullscreenAndTaskbarVisibility();
+            _visibilityTimer.Start();
         }
 
         public void ApplyConfig()
@@ -163,7 +217,7 @@ namespace MouseAndKeyCounter
 
             MenuLock.Header = _config.IsLocked ? "Unlock Position" : "Lock Position";
 
-            Visibility = _config.ShowOverlay ? Visibility.Visible : Visibility.Collapsed;
+            CheckFullscreenAndTaskbarVisibility();
         }
 
         public void UpdateMetrics(double cpu, double ram, double upSpeed, double downSpeed)
@@ -193,6 +247,153 @@ namespace MouseAndKeyCounter
                     DockToTaskbar();
                 }
             }
+
+            CheckFullscreenAndTaskbarVisibility();
+        }
+
+        private void CheckFullscreenAndTaskbarVisibility()
+        {
+            if (_config == null || !_config.ShowOverlay)
+            {
+                if (Visibility != Visibility.Collapsed) Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            bool covered = IsFullscreenOrTaskbarCovered();
+
+            if (covered)
+            {
+                if (!_isTemporarilyHidden)
+                {
+                    _isTemporarilyHidden = true;
+                    Topmost = false;
+                    Visibility = Visibility.Hidden;
+                }
+            }
+            else
+            {
+                if (_isTemporarilyHidden || Visibility != Visibility.Visible)
+                {
+                    _isTemporarilyHidden = false;
+                    Visibility = Visibility.Visible;
+                    Topmost = true;
+                }
+            }
+        }
+
+        private bool IsFullscreenOrTaskbarCovered()
+        {
+            try
+            {
+                IntPtr taskbarHwnd = FindWindow("Shell_TrayWnd", null);
+                if (taskbarHwnd == IntPtr.Zero || !IsWindowVisible(taskbarHwnd))
+                {
+                    // Taskbar is hidden or doesn't exist (e.g. game hid it) -> hide overlay
+                    return true;
+                }
+
+                RECT tbRect;
+                if (!GetWindowRect(taskbarHwnd, out tbRect) || (tbRect.Bottom - tbRect.Top <= 0))
+                {
+                    return true;
+                }
+
+                IntPtr myHwnd = IntPtr.Zero;
+                try
+                {
+                    myHwnd = new WindowInteropHelper(this).Handle;
+                }
+                catch { }
+
+                // Check active foreground window for fullscreen or borderless fullscreen
+                IntPtr fgHwnd = GetForegroundWindow();
+                if (fgHwnd != IntPtr.Zero && fgHwnd != taskbarHwnd && fgHwnd != myHwnd)
+                {
+                    StringBuilder sbClass = new StringBuilder(256);
+                    GetClassName(fgHwnd, sbClass, sbClass.Capacity);
+                    string className = sbClass.ToString();
+
+                    // Ignore desktop and shell worker windows
+                    if (!className.Equals("Progman", StringComparison.OrdinalIgnoreCase) &&
+                        !className.Equals("WorkerW", StringComparison.OrdinalIgnoreCase) &&
+                        !className.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) &&
+                        !className.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (IsWindowVisible(fgHwnd) && !IsIconic(fgHwnd))
+                        {
+                            RECT fgRect;
+                            if (GetWindowRect(fgHwnd, out fgRect))
+                            {
+                                // 1. Check if foreground window covers taskbar rectangle completely
+                                if (fgRect.Left <= tbRect.Left && fgRect.Right >= tbRect.Right &&
+                                    fgRect.Top <= tbRect.Top && fgRect.Bottom >= tbRect.Bottom)
+                                {
+                                    return true;
+                                }
+
+                                // 2. Check if foreground window is fullscreen or borderless fullscreen on monitor
+                                IntPtr hMon = MonitorFromWindow(fgHwnd, MONITOR_DEFAULTTONEAREST);
+                                if (hMon != IntPtr.Zero)
+                                {
+                                    MONITORINFO mi = new MONITORINFO();
+                                    mi.cbSize = Marshal.SizeOf(mi);
+                                    if (GetMonitorInfo(hMon, ref mi))
+                                    {
+                                        if (fgRect.Left <= mi.rcMonitor.Left &&
+                                            fgRect.Top <= mi.rcMonitor.Top &&
+                                            fgRect.Right >= mi.rcMonitor.Right &&
+                                            fgRect.Bottom >= mi.rcMonitor.Bottom)
+                                        {
+                                            IntPtr myMon = myHwnd != IntPtr.Zero ? MonitorFromWindow(myHwnd, MONITOR_DEFAULTTONEAREST) : IntPtr.Zero;
+                                            if (myMon == IntPtr.Zero || myMon == hMon)
+                                            {
+                                                return true; // Game is running in fullscreen/borderless
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Probe test: check whether another window is on top of the taskbar
+                POINT[] probePoints = new POINT[]
+                {
+                    new POINT { X = tbRect.Left + 20, Y = (tbRect.Top + tbRect.Bottom) / 2 },
+                    new POINT { X = (tbRect.Left + tbRect.Right) / 2, Y = (tbRect.Top + tbRect.Bottom) / 2 },
+                    new POINT { X = Math.Max(tbRect.Left + 20, tbRect.Right - 50), Y = (tbRect.Top + tbRect.Bottom) / 2 }
+                };
+
+                int coveredCount = 0;
+                foreach (POINT pt in probePoints)
+                {
+                    IntPtr wnd = WindowFromPoint(pt);
+                    if (wnd != IntPtr.Zero)
+                    {
+                        IntPtr root = GetAncestor(wnd, GA_ROOT);
+                        if (root != taskbarHwnd && root != myHwnd && root != IntPtr.Zero)
+                        {
+                            StringBuilder sb = new StringBuilder(256);
+                            GetClassName(root, sb, sb.Capacity);
+                            string c = sb.ToString();
+                            if (!c.Equals("Progman", StringComparison.OrdinalIgnoreCase) &&
+                                !c.Equals("WorkerW", StringComparison.OrdinalIgnoreCase))
+                            {
+                                coveredCount++;
+                            }
+                        }
+                    }
+                }
+
+                if (coveredCount >= 2)
+                {
+                    return true; // The taskbar is obscured by another window placed over it
+                }
+            }
+            catch { }
+
+            return false;
         }
 
         public void DockToTaskbar()
