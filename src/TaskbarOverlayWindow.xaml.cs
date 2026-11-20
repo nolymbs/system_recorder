@@ -28,8 +28,26 @@ namespace MouseAndKeyCounter
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+
         private readonly OverlayConfig _config;
         private readonly Action _openMainWindowAction;
+        private int _dockCounter = 0;
 
         public TaskbarOverlayWindow(OverlayConfig config, Action openMainWindowAction)
         {
@@ -44,7 +62,15 @@ namespace MouseAndKeyCounter
 
         private void TaskbarOverlayWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            if (_config.OverlayX >= 0 && _config.OverlayY >= 0)
+            try
+            {
+                IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+                int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+                SetWindowLong(hwnd, GWL_EXSTYLE, exStyle | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+            }
+            catch { }
+
+            if (_config.OverlayX >= 0 && _config.OverlayY >= 0 && !_config.IsPinnedToTaskbar)
             {
                 Left = _config.OverlayX;
                 Top = _config.OverlayY;
@@ -61,8 +87,13 @@ namespace MouseAndKeyCounter
 
             PnlCpu.Visibility = _config.ShowCpu ? Visibility.Visible : Visibility.Collapsed;
             PnlRam.Visibility = _config.ShowRam ? Visibility.Visible : Visibility.Collapsed;
+            PnlHardwareCol.Visibility = (_config.ShowCpu || _config.ShowRam) ? Visibility.Visible : Visibility.Collapsed;
+
             PnlUpload.Visibility = _config.ShowUpload ? Visibility.Visible : Visibility.Collapsed;
             PnlDownload.Visibility = _config.ShowDownload ? Visibility.Visible : Visibility.Collapsed;
+            PnlNetworkCol.Visibility = (_config.ShowUpload || _config.ShowDownload) ? Visibility.Visible : Visibility.Collapsed;
+
+            PnlHardwareCol.Margin = PnlNetworkCol.Visibility == Visibility.Visible ? new Thickness(0, 0, 8, 0) : new Thickness(0);
 
             try
             {
@@ -70,19 +101,32 @@ namespace MouseAndKeyCounter
                 {
                     FontFamily = new FontFamily(_config.FontFamily);
                 }
-                if (_config.FontSize >= 7 && _config.FontSize <= 24)
-                {
-                    FontSize = _config.FontSize;
-                }
+                double fs = (_config.FontSize >= 7 && _config.FontSize <= 24) ? _config.FontSize : 9.5;
+                LblCpu.FontSize = fs;
+                TxtCpu.FontSize = fs;
+                LblRam.FontSize = fs;
+                TxtRam.FontSize = fs;
+                LblUpload.FontSize = fs;
+                TxtUpload.FontSize = fs;
+                LblDownload.FontSize = fs;
+                TxtDownload.FontSize = fs;
 
                 if (!string.IsNullOrEmpty(_config.ColorCpu))
                     TxtCpu.Foreground = (Brush)new BrushConverter().ConvertFromString(_config.ColorCpu);
                 if (!string.IsNullOrEmpty(_config.ColorRam))
                     TxtRam.Foreground = (Brush)new BrushConverter().ConvertFromString(_config.ColorRam);
                 if (!string.IsNullOrEmpty(_config.ColorUpload))
-                    TxtUpload.Foreground = (Brush)new BrushConverter().ConvertFromString(_config.ColorUpload);
+                {
+                    Brush upBrush = (Brush)new BrushConverter().ConvertFromString(_config.ColorUpload);
+                    TxtUpload.Foreground = upBrush;
+                    LblUpload.Foreground = upBrush;
+                }
                 if (!string.IsNullOrEmpty(_config.ColorDownload))
-                    TxtDownload.Foreground = (Brush)new BrushConverter().ConvertFromString(_config.ColorDownload);
+                {
+                    Brush downBrush = (Brush)new BrushConverter().ConvertFromString(_config.ColorDownload);
+                    TxtDownload.Foreground = downBrush;
+                    LblDownload.Foreground = downBrush;
+                }
             }
             catch { }
 
@@ -101,7 +145,7 @@ namespace MouseAndKeyCounter
                 OverlayPill.Background = (Brush)new BrushConverter().ConvertFromString("#E614161B");
                 OverlayPill.BorderBrush = (Brush)new BrushConverter().ConvertFromString("#333742");
                 OverlayPill.BorderThickness = new Thickness(1);
-                OverlayPill.CornerRadius = new CornerRadius(6);
+                OverlayPill.CornerRadius = new CornerRadius(4);
                 OverlayPill.Cursor = _config.IsLocked ? Cursors.Arrow : Cursors.SizeAll;
             }
 
@@ -128,6 +172,15 @@ namespace MouseAndKeyCounter
             {
                 TxtDownload.Text = NetworkMonitorService.FormatSpeed(downSpeed);
             }
+
+            if (_config.IsPinnedToTaskbar)
+            {
+                _dockCounter++;
+                if (_dockCounter % 2 == 0) // Keep taskbar alignment locked and space reserved
+                {
+                    DockToTaskbar();
+                }
+            }
         }
 
         public void DockToTaskbar()
@@ -143,18 +196,27 @@ namespace MouseAndKeyCounter
                         IntPtr trayHwnd = FindWindowEx(taskbarHwnd, IntPtr.Zero, "TrayNotifyWnd", null);
                         RECT trayRect;
                         double tbHeight = tbRect.Bottom - tbRect.Top;
-                        this.Height = Math.Max(28, tbHeight - 2);
+
+                        UpdateLayout();
+                        double targetW = ActualWidth > 0 ? ActualWidth : 125;
+                        double targetH = ActualHeight > 0 ? ActualHeight : Math.Max(26, tbHeight - 4);
+
+                        int targetLeft = 0;
+                        int targetTop = (int)(tbRect.Top + ((tbHeight - targetH) / 2));
 
                         if (trayHwnd != IntPtr.Zero && GetWindowRect(trayHwnd, out trayRect))
                         {
-                            Left = Math.Max(0, trayRect.Left - ActualWidth - 6);
-                            Top = tbRect.Top + ((tbHeight - ActualHeight) / 2);
+                            targetLeft = Math.Max(0, trayRect.Left - (int)targetW - 6);
                         }
                         else
                         {
-                            Left = Math.Max(0, tbRect.Right - ActualWidth - 140);
-                            Top = tbRect.Top + ((tbHeight - ActualHeight) / 2);
+                            targetLeft = Math.Max(0, tbRect.Right - (int)targetW - 120);
                         }
+
+                        Left = targetLeft;
+                        Top = targetTop;
+
+                        ReserveTaskbarSpace(taskbarHwnd, targetLeft);
                         SavePosition();
                         return;
                     }
@@ -163,9 +225,57 @@ namespace MouseAndKeyCounter
             catch { }
 
             // Fallback: bottom right of primary screen
-            Left = SystemParameters.WorkArea.Right - ActualWidth - 10;
-            Top = SystemParameters.WorkArea.Bottom - ActualHeight - 4;
+            Left = SystemParameters.WorkArea.Right - (ActualWidth > 0 ? ActualWidth : 125) - 10;
+            Top = SystemParameters.WorkArea.Bottom - (ActualHeight > 0 ? ActualHeight : 32) - 4;
             SavePosition();
+        }
+
+        private void ReserveTaskbarSpace(IntPtr taskbarHwnd, int targetScreenLeft)
+        {
+            try
+            {
+                // In classic taskbar (Windows 10 / ExplorerPatcher / StartAllBack):
+                // Shell_TrayWnd -> ReBarWindow32 -> MSTaskSwWClass
+                IntPtr rebarHwnd = FindWindowEx(taskbarHwnd, IntPtr.Zero, "ReBarWindow32", null);
+                IntPtr taskSwHwnd = IntPtr.Zero;
+                if (rebarHwnd != IntPtr.Zero)
+                {
+                    taskSwHwnd = FindWindowEx(rebarHwnd, IntPtr.Zero, "MSTaskSwWClass", null);
+                }
+                if (taskSwHwnd == IntPtr.Zero)
+                {
+                    taskSwHwnd = FindWindowEx(taskbarHwnd, IntPtr.Zero, "MSTaskSwWClass", null);
+                }
+
+                if (taskSwHwnd != IntPtr.Zero)
+                {
+                    RECT taskSwRect;
+                    if (GetWindowRect(taskSwHwnd, out taskSwRect))
+                    {
+                        if (taskSwRect.Right > targetScreenLeft)
+                        {
+                            int newWidth = Math.Max(50, targetScreenLeft - taskSwRect.Left - 4);
+                            SetWindowPos(taskSwHwnd, IntPtr.Zero, 0, 0, newWidth, taskSwRect.Bottom - taskSwRect.Top,
+                                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        }
+                    }
+                }
+
+                if (rebarHwnd != IntPtr.Zero)
+                {
+                    RECT rebarRect;
+                    if (GetWindowRect(rebarHwnd, out rebarRect))
+                    {
+                        if (rebarRect.Right > targetScreenLeft)
+                        {
+                            int newWidth = Math.Max(50, targetScreenLeft - rebarRect.Left - 4);
+                            SetWindowPos(rebarHwnd, IntPtr.Zero, 0, 0, newWidth, rebarRect.Bottom - rebarRect.Top,
+                                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        }
+                    }
+                }
+            }
+            catch { }
         }
 
         private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
