@@ -79,6 +79,13 @@ namespace MouseAndKeyCounter
             }
             catch { }
 
+            // Ensure startup registry entry has "--minimized"
+            try
+            {
+                StartupService.EnsureStartupCommandHasMinimized();
+            }
+            catch { }
+
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             base.OnStartup(e);
 
@@ -146,10 +153,29 @@ namespace MouseAndKeyCounter
                     launchNowLnk = true;
                 }
                 else if (arg.Equals("--minimized", StringComparison.OrdinalIgnoreCase) ||
-                         arg.Equals("/minimized", StringComparison.OrdinalIgnoreCase))
+                         arg.Equals("/minimized", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("-minimized", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("--boot", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("/boot", StringComparison.OrdinalIgnoreCase) ||
+                         arg.Equals("-boot", StringComparison.OrdinalIgnoreCase))
                 {
                     startMinimized = true;
                 }
+            }
+
+            // If Startup is enabled AND Windows was booted very recently (< 4 minutes ago), assume boot startup
+            if (!startMinimized)
+            {
+                try
+                {
+                    int tickCount = Environment.TickCount & int.MaxValue;
+                    // Within 4 minutes of Windows boot
+                    if (tickCount > 0 && tickCount < 240000 && StartupService.IsStartupEnabled())
+                    {
+                        startMinimized = true;
+                    }
+                }
+                catch { }
             }
 
             if (isUninstall)
@@ -159,7 +185,7 @@ namespace MouseAndKeyCounter
                 return;
             }
 
-            if (isSetup)
+            if (isSetup && !startMinimized)
             {
                 if (!string.IsNullOrEmpty(targetDirArg))
                 {
@@ -220,6 +246,7 @@ namespace MouseAndKeyCounter
             try
             {
                 _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, AppShowEventName);
+                _showEvent.Reset(); // Clear any stale signaled state from past sessions
                 _ipcThread = new Thread(delegate()
                 {
                     while (_isRunning)

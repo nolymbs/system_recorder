@@ -134,6 +134,13 @@ namespace MouseAndKeyCounter
 
             Closing += MainWindow_Closing;
             _isInitializing = false;
+
+            if (_startMinimized)
+            {
+                WindowState = WindowState.Minimized;
+                ShowInTaskbar = false;
+                Hide();
+            }
         }
 
         private void InitUptime()
@@ -1232,6 +1239,7 @@ namespace MouseAndKeyCounter
 
         public void ShowWindow()
         {
+            ShowInTaskbar = true;
             Show();
             WindowState = WindowState.Normal;
             Activate();
@@ -1244,7 +1252,10 @@ namespace MouseAndKeyCounter
             if (e.ChangedButton == MouseButton.Left) DragMove();
         }
 
-        private void BtnMinimize_Click(object sender, RoutedEventArgs e) { Hide(); }
+        private void BtnMinimize_Click(object sender, RoutedEventArgs e)
+        {
+            Hide();
+        }
 
         private void BtnClose_Click(object sender, RoutedEventArgs e)
         {

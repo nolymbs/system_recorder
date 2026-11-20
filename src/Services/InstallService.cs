@@ -243,11 +243,14 @@ namespace MouseAndKeyCounter.Services
                     {
                         if (startWithWindows)
                         {
-                            runKey.SetValue(AppRegistryKey, string.Format("\"{0}\" --minimized", targetExe));
+                            string cmd = string.Format("\"{0}\" --minimized", targetExe);
+                            runKey.SetValue(AppRegistryKey, cmd);
+                            runKey.SetValue("MouseAndKeyCounter", cmd);
                         }
                         else
                         {
                             runKey.DeleteValue(AppRegistryKey, false);
+                            runKey.DeleteValue("MouseAndKeyCounter", false);
                         }
                     }
                 }

@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Reflection;
 using Microsoft.Win32;
 
@@ -7,7 +8,8 @@ namespace MouseAndKeyCounter.Services
     public static class StartupService
     {
         private const string RunRegistryKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const string AppName = "MouseAndKeyCounter";
+        private const string PrimaryAppName = "SystemRecorder";
+        private const string LegacyAppName = "MouseAndKeyCounter";
 
         public static bool IsStartupEnabled()
         {
@@ -17,8 +19,11 @@ namespace MouseAndKeyCounter.Services
                 {
                     if (key != null)
                     {
-                        object value = key.GetValue(AppName);
-                        return value != null;
+                        object val1 = key.GetValue(PrimaryAppName);
+                        if (val1 != null) return true;
+
+                        object val2 = key.GetValue(LegacyAppName);
+                        if (val2 != null) return true;
                     }
                 }
             }
@@ -39,18 +44,15 @@ namespace MouseAndKeyCounter.Services
 
                     if (enable)
                     {
-                        Assembly entryAssembly = Assembly.GetEntryAssembly();
-                        string exePath = (entryAssembly != null) ? entryAssembly.Location :
-                                         System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
+                        string exePath = GetExecutablePath();
                         string command = string.Format("\"{0}\" --minimized", exePath);
-                        key.SetValue(AppName, command);
+                        key.SetValue(PrimaryAppName, command);
+                        key.SetValue(LegacyAppName, command);
                     }
                     else
                     {
-                        if (key.GetValue(AppName) != null)
-                        {
-                            key.DeleteValue(AppName, false);
-                        }
+                        if (key.GetValue(PrimaryAppName) != null) key.DeleteValue(PrimaryAppName, false);
+                        if (key.GetValue(LegacyAppName) != null) key.DeleteValue(LegacyAppName, false);
                     }
                 }
             }
@@ -58,6 +60,53 @@ namespace MouseAndKeyCounter.Services
             {
                 System.Diagnostics.Debug.WriteLine("StartupService.SetStartup: " + ex.Message);
             }
+        }
+
+        public static void EnsureStartupCommandHasMinimized()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunRegistryKey, true))
+                {
+                    if (key == null) return;
+
+                    string[] keys = new[] { PrimaryAppName, LegacyAppName };
+                    foreach (string k in keys)
+                    {
+                        object val = key.GetValue(k);
+                        if (val != null)
+                        {
+                            string s = val.ToString();
+                            if (!s.Contains("--minimized") && !s.Contains("/minimized"))
+                            {
+                                string exePath = GetExecutablePath();
+                                string command = string.Format("\"{0}\" --minimized", exePath);
+                                key.SetValue(k, command);
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public static string GetExecutablePath()
+        {
+            try
+            {
+                // If installed in Program Files, prefer that target so boot launches the installed app
+                string progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                string installedPath = Path.Combine(progFiles, "SystemRecorder", "SystemRecorder.exe");
+                if (File.Exists(installedPath))
+                {
+                    return installedPath;
+                }
+            }
+            catch { }
+
+            Assembly entryAssembly = Assembly.GetEntryAssembly();
+            return (entryAssembly != null) ? entryAssembly.Location :
+                   System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
         }
     }
 }
