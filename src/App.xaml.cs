@@ -32,6 +32,11 @@ namespace MouseAndKeyCounter
             bool silentUninstall = false;
             bool isSetup = false;
             bool startMinimized = false;
+            string targetDirArg = null;
+            bool createDesktopLnk = false;
+            bool createStartMenuLnk = false;
+            bool startWithWindowsLnk = false;
+            bool launchNowLnk = false;
 
             string exeName = string.Empty;
             try
@@ -45,8 +50,9 @@ namespace MouseAndKeyCounter
                 isSetup = true;
             }
 
-            foreach (string arg in e.Args)
+            for (int i = 0; i < e.Args.Length; i++)
             {
+                string arg = e.Args[i];
                 if (arg.Equals("--uninstall", StringComparison.OrdinalIgnoreCase) ||
                     arg.Equals("/uninstall", StringComparison.OrdinalIgnoreCase))
                 {
@@ -65,6 +71,26 @@ namespace MouseAndKeyCounter
                 {
                     isSetup = true;
                 }
+                else if (arg.Equals("--dir", StringComparison.OrdinalIgnoreCase) && i + 1 < e.Args.Length)
+                {
+                    targetDirArg = e.Args[++i];
+                }
+                else if (arg.Equals("--desktop", StringComparison.OrdinalIgnoreCase))
+                {
+                    createDesktopLnk = true;
+                }
+                else if (arg.Equals("--startmenu", StringComparison.OrdinalIgnoreCase))
+                {
+                    createStartMenuLnk = true;
+                }
+                else if (arg.Equals("--startup", StringComparison.OrdinalIgnoreCase))
+                {
+                    startWithWindowsLnk = true;
+                }
+                else if (arg.Equals("--launch", StringComparison.OrdinalIgnoreCase))
+                {
+                    launchNowLnk = true;
+                }
                 else if (arg.Equals("--minimized", StringComparison.OrdinalIgnoreCase) ||
                          arg.Equals("/minimized", StringComparison.OrdinalIgnoreCase))
                 {
@@ -81,6 +107,21 @@ namespace MouseAndKeyCounter
 
             if (isSetup)
             {
+                if (!string.IsNullOrEmpty(targetDirArg))
+                {
+                    string err;
+                    bool ok = InstallService.PerformInstall(targetDirArg, createDesktopLnk, createStartMenuLnk, startWithWindowsLnk, out err);
+                    if (ok && launchNowLnk)
+                    {
+                        string targetExe = Path.Combine(targetDirArg, "SystemRecorder.exe");
+                        ProcessStartInfo psi = new ProcessStartInfo(targetExe);
+                        psi.WorkingDirectory = targetDirArg;
+                        Process.Start(psi);
+                    }
+                    Shutdown();
+                    return;
+                }
+
                 InstallerWindow installer = new InstallerWindow();
                 installer.Show();
                 return;

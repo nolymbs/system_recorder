@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Windows;
 using Microsoft.Win32;
@@ -64,13 +65,49 @@ namespace MouseAndKeyCounter.Services
         public static string GetDefaultInstallDirectory()
         {
             return Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Programs", "SystemRecorder");
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "SystemRecorder");
         }
 
         public static string GetInstalledExePath()
         {
             return Path.Combine(GetDefaultInstallDirectory(), "SystemRecorder.exe");
+        }
+
+        public static bool IsAdministrator()
+        {
+            try
+            {
+                WindowsIdentity identity = WindowsIdentity.GetCurrent();
+                WindowsPrincipal principal = new WindowsPrincipal(identity);
+                return principal.IsInRole(WindowsBuiltInRole.Administrator);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool RelaunchAsAdministrator(string args)
+        {
+            try
+            {
+                string currentExe = Process.GetCurrentProcess().MainModule.FileName;
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = currentExe,
+                    Arguments = args,
+                    Verb = "runas",
+                    UseShellExecute = true
+                };
+                Process.Start(psi);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("RelaunchAsAdministrator error: " + ex.Message);
+                return false;
+            }
         }
 
         public static bool IsRunningFromInstalledLocation()
@@ -91,6 +128,12 @@ namespace MouseAndKeyCounter.Services
         {
             try
             {
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + AppRegistryKey, false))
+                {
+                    if (key != null) return true;
+                }
+
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(
                     @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + AppRegistryKey, false))
                 {
@@ -159,8 +202,8 @@ namespace MouseAndKeyCounter.Services
                 // 1. Copy application executable
                 if (!currentExe.Equals(targetExe, StringComparison.OrdinalIgnoreCase))
                 {
-                    // Kill other instances if running in targetDir
-                    CloseRunningInstances(targetExe);
+                    // Kill other instances if running
+                    CloseRunningInstances();
                     File.Copy(currentExe, targetExe, true);
                 }
 
@@ -193,7 +236,7 @@ namespace MouseAndKeyCounter.Services
                     CreateShellShortcut(lnk, targetExe, targetDir, "System Recorder - Keystroke, Mouse & System Monitor", targetIcon);
                 }
 
-                // 4. Register Windows Startup (Run key)
+                // 4. Register Windows Startup (Run key under HKCU so it runs without UAC prompt on boot)
                 using (RegistryKey runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
                 {
                     if (runKey != null)
@@ -223,6 +266,21 @@ namespace MouseAndKeyCounter.Services
 
         private static void RegisterInWindowsUninstall(string installDir, string exePath, string iconPath)
         {
+            // Register in HKLM if running with admin rights
+            try
+            {
+                string keyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + AppRegistryKey;
+                using (RegistryKey key = Registry.LocalMachine.CreateSubKey(keyPath))
+                {
+                    if (key != null)
+                    {
+                        WriteUninstallValues(key, installDir, exePath);
+                    }
+                }
+            }
+            catch { }
+
+            // Always also register in HKCU
             try
             {
                 string keyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + AppRegistryKey;
@@ -230,36 +288,45 @@ namespace MouseAndKeyCounter.Services
                 {
                     if (key != null)
                     {
-                        key.SetValue("DisplayName", AppDisplayName);
-                        key.SetValue("DisplayVersion", AppVersion);
-                        key.SetValue("Publisher", AppPublisher);
-                        key.SetValue("InstallLocation", installDir);
-                        key.SetValue("DisplayIcon", string.Format("\"{0}\",0", exePath));
-                        key.SetValue("UninstallString", string.Format("\"{0}\" --uninstall", exePath));
-                        key.SetValue("QuietUninstallString", string.Format("\"{0}\" --uninstall --silent", exePath));
-                        key.SetValue("InstallDate", DateTime.Now.ToString("yyyyMMdd"));
-                        key.SetValue("HelpLink", "https://github.com/nolymbs/system_recorder");
-                        key.SetValue("URLInfoAbout", "https://github.com/nolymbs/system_recorder");
-                        key.SetValue("NoModify", 1, RegistryValueKind.DWord);
-                        key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-
-                        try
-                        {
-                            long sizeBytes = new FileInfo(exePath).Length;
-                            key.SetValue("EstimatedSize", (int)(sizeBytes / 1024), RegistryValueKind.DWord);
-                        }
-                        catch { }
+                        WriteUninstallValues(key, installDir, exePath);
                     }
                 }
             }
-            catch (Exception ex)
+            catch { }
+        }
+
+        private static void WriteUninstallValues(RegistryKey key, string installDir, string exePath)
+        {
+            key.SetValue("DisplayName", AppDisplayName);
+            key.SetValue("DisplayVersion", AppVersion);
+            key.SetValue("Publisher", AppPublisher);
+            key.SetValue("InstallLocation", installDir);
+            key.SetValue("DisplayIcon", string.Format("\"{0}\",0", exePath));
+            key.SetValue("UninstallString", string.Format("\"{0}\" --uninstall", exePath));
+            key.SetValue("QuietUninstallString", string.Format("\"{0}\" --uninstall --silent", exePath));
+            key.SetValue("InstallDate", DateTime.Now.ToString("yyyyMMdd"));
+            key.SetValue("HelpLink", "https://github.com/nolymbs/system_recorder");
+            key.SetValue("URLInfoAbout", "https://github.com/nolymbs/system_recorder");
+            key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+            key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+
+            try
             {
-                Debug.WriteLine("RegisterInWindowsUninstall error: " + ex.Message);
+                long sizeBytes = new FileInfo(exePath).Length;
+                key.SetValue("EstimatedSize", (int)(sizeBytes / 1024), RegistryValueKind.DWord);
             }
+            catch { }
         }
 
         public static void UnregisterFromWindowsUninstall()
         {
+            try
+            {
+                Registry.LocalMachine.DeleteSubKeyTree(
+                    @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + AppRegistryKey, false);
+            }
+            catch { }
+
             try
             {
                 Registry.CurrentUser.DeleteSubKeyTree(
@@ -283,6 +350,18 @@ namespace MouseAndKeyCounter.Services
                 if (result != MessageBoxResult.Yes)
                 {
                     return false;
+                }
+            }
+
+            // If installed in Program Files and not running as admin, relaunch with elevation
+            string progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string currentExe = Process.GetCurrentProcess().MainModule.FileName;
+            if (currentExe.StartsWith(progFiles, StringComparison.OrdinalIgnoreCase) && !IsAdministrator())
+            {
+                if (RelaunchAsAdministrator(silent ? "--uninstall --silent" : "--uninstall"))
+                {
+                    Environment.Exit(0);
+                    return true;
                 }
             }
 
@@ -322,10 +401,9 @@ namespace MouseAndKeyCounter.Services
                 UnregisterFromWindowsUninstall();
 
                 // 4. Schedule directory removal if running from installed folder
-                string installDir = GetDefaultInstallDirectory();
-                string currentExe = Process.GetCurrentProcess().MainModule.FileName;
-
-                if (currentExe.StartsWith(installDir, StringComparison.OrdinalIgnoreCase))
+                string installDir = Path.GetDirectoryName(currentExe);
+                if (currentExe.StartsWith(GetDefaultInstallDirectory(), StringComparison.OrdinalIgnoreCase) ||
+                    currentExe.StartsWith(progFiles, StringComparison.OrdinalIgnoreCase))
                 {
                     ProcessStartInfo psi = new ProcessStartInfo
                     {
@@ -396,7 +474,7 @@ namespace MouseAndKeyCounter.Services
             catch { }
         }
 
-        private static void CloseRunningInstances(string targetExePath)
+        private static void CloseRunningInstances()
         {
             try
             {

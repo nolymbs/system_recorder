@@ -1,4 +1,4 @@
-# Build script for System Recorder & Setup Installer
+# Build script for System Recorder & Single Setup Installer
 $ErrorActionPreference = "Stop"
 
 $root = $PSScriptRoot
@@ -19,15 +19,23 @@ if (-not (Test-Path $builtExe)) {
     exit 1
 }
 
-Write-Host "Creating deployment executables (Setup.exe, SystemRecorder.exe)..." -ForegroundColor Cyan
-# 1. Setup.exe in root (When executed, its filename triggers InstallerWindow mode)
+Write-Host "Preparing single installation file in setup folder..." -ForegroundColor Cyan
+# 1. Setup folder with EXACTLY 1 single installation file
+$setupDir = "$root\setup"
+if (-not (Test-Path $setupDir)) {
+    New-Item -ItemType Directory -Path $setupDir -Force | Out-Null
+}
+
+# Clean any existing files in setup/ to ensure only 1 single file exists
+Get-ChildItem -Path $setupDir -File | Remove-Item -Force
+
+# The single standalone installation file
+Copy-Item -Path $builtExe -Destination "$setupDir\Setup.exe" -Force
+
+# Root copies for convenience
 Copy-Item -Path $builtExe -Destination "$root\Setup.exe" -Force
-
-# 2. SystemRecorder.exe in root (Standalone direct application)
 Copy-Item -Path $builtExe -Destination "$root\SystemRecorder.exe" -Force
-
-# 3. MouseAndKeyCounter.exe copies for legacy compatibility
 Copy-Item -Path $builtExe -Destination "$root\bin\Release\MouseAndKeyCounter.exe" -Force
 Copy-Item -Path $builtExe -Destination "$root\MouseAndKeyCounter.exe" -Force
 
-Write-Host "Build complete! 1 complete executable created as Setup.exe and SystemRecorder.exe." -ForegroundColor Green
+Write-Host "Build complete! Exactly 1 single installation file created at: '$setupDir\Setup.exe'." -ForegroundColor Green

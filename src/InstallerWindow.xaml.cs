@@ -43,18 +43,35 @@ namespace MouseAndKeyCounter
 
         private void BtnInstall_Click(object sender, RoutedEventArgs e)
         {
-            BtnInstall.IsEnabled = false;
-            BtnBrowse.IsEnabled = false;
-            BtnRunPortable.IsEnabled = false;
-            PrgInstall.Visibility = Visibility.Visible;
-            PrgInstall.IsIndeterminate = true;
-            TxtStatus.Text = "Installing System Recorder...";
-
             string targetDir = TxtInstallPath.Text.Trim();
             bool createDesktop = ChkDesktopShortcut.IsChecked == true;
             bool createStartMenu = ChkStartMenuShortcut.IsChecked == true;
             bool startWithWindows = ChkStartWithWindows.IsChecked == true;
             bool launchNow = ChkLaunchNow.IsChecked == true;
+
+            // If installing into Program Files and not running as admin, elevate via UAC
+            string progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            if (targetDir.StartsWith(progFiles, StringComparison.OrdinalIgnoreCase) && !InstallService.IsAdministrator())
+            {
+                string args = string.Format("--install --dir \"{0}\"", targetDir);
+                if (createDesktop) args += " --desktop";
+                if (createStartMenu) args += " --startmenu";
+                if (startWithWindows) args += " --startup";
+                if (launchNow) args += " --launch";
+
+                if (InstallService.RelaunchAsAdministrator(args))
+                {
+                    Application.Current.Shutdown();
+                    return;
+                }
+            }
+
+            BtnInstall.IsEnabled = false;
+            BtnBrowse.IsEnabled = false;
+            BtnRunPortable.IsEnabled = false;
+            PrgInstall.Visibility = Visibility.Visible;
+            PrgInstall.IsIndeterminate = true;
+            TxtStatus.Text = "Installing System Recorder to Program Files...";
 
             string error;
             bool success = InstallService.PerformInstall(targetDir, createDesktop, createStartMenu, startWithWindows, out error);
