@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
@@ -26,8 +27,46 @@ namespace MouseAndKeyCounter
 
         private const int SW_RESTORE = 9;
 
+        static App()
+        {
+            // Resolve WPF BAML pack URIs if the executable has been renamed (e.g. to Setup.exe)
+            AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs args)
+            {
+                try
+                {
+                    AssemblyName requestedName = new AssemblyName(args.Name);
+                    if (requestedName.Name.Equals("SystemRecorder", StringComparison.OrdinalIgnoreCase) ||
+                        requestedName.Name.Equals("MouseAndKeyCounter", StringComparison.OrdinalIgnoreCase) ||
+                        requestedName.Name.Equals("Setup", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Assembly.GetExecutingAssembly();
+                    }
+                }
+                catch { }
+                return null;
+            };
+        }
+
+        public App()
+        {
+            DispatcherUnhandledException += delegate(object s, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs args)
+            {
+                MessageBox.Show("Application Error:\n\n" + args.Exception.ToString(), "System Recorder", MessageBoxButton.OK, MessageBoxImage.Error);
+                args.Handled = true;
+            };
+
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs args)
+            {
+                Exception ex = args.ExceptionObject as Exception;
+                MessageBox.Show("Fatal Error:\n\n" + (ex != null ? ex.ToString() : "Unknown exception"), "System Recorder", MessageBoxButton.OK, MessageBoxImage.Error);
+            };
+        }
+
         protected override void OnStartup(StartupEventArgs e)
         {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            base.OnStartup(e);
+
             bool isUninstall = false;
             bool silentUninstall = false;
             bool isSetup = false;
@@ -123,6 +162,8 @@ namespace MouseAndKeyCounter
                 }
 
                 InstallerWindow installer = new InstallerWindow();
+                MainWindow = installer;
+                installer.Closed += delegate(object s, EventArgs args) { Shutdown(); };
                 installer.Show();
                 return;
             }
@@ -146,11 +187,6 @@ namespace MouseAndKeyCounter
                 Shutdown();
                 return;
             }
-
-            // Keep the application running in background tray even when window is hidden
-            ShutdownMode = ShutdownMode.OnExplicitShutdown;
-
-            base.OnStartup(e);
 
             MainWindow mainWindow = new MainWindow(startMinimized);
             MainWindow = mainWindow;

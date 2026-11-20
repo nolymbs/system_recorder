@@ -11,8 +11,31 @@ namespace MouseAndKeyCounter
     {
         public InstallerWindow()
         {
-            InitializeComponent();
-            TxtInstallPath.Text = InstallService.GetDefaultInstallDirectory();
+            try
+            {
+                InitializeComponent();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Installer initialization error: " + ex.ToString());
+            }
+
+            try
+            {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string icoPath = Path.Combine(baseDir, "Resources", "app.ico");
+                if (File.Exists(icoPath))
+                {
+                    this.Icon = new System.Windows.Media.Imaging.BitmapImage(new Uri(icoPath, UriKind.Absolute));
+                }
+            }
+            catch { }
+
+            try
+            {
+                TxtInstallPath.Text = InstallService.GetDefaultInstallDirectory();
+            }
+            catch { }
         }
 
         private void BtnBrowse_Click(object sender, RoutedEventArgs e)
