@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -56,13 +57,18 @@ namespace MouseAndKeyCounter
         {
             try
             {
-                IntPtr hwnd = new WindowInteropHelper(this).Handle;
-                if (hwnd != IntPtr.Zero)
+                string exePath = Process.GetCurrentProcess().MainModule.FileName;
+                using (var ico = DrawingIcon.ExtractAssociatedIcon(exePath))
                 {
-                    var sri = Application.GetResourceStream(new Uri("pack://application:,,,/Resources/app.ico"));
-                    if (sri != null && sri.Stream != null)
+                    if (ico != null)
                     {
-                        using (var ico = new System.Drawing.Icon(sri.Stream))
+                        this.Icon = Imaging.CreateBitmapSourceFromHIcon(
+                            ico.Handle,
+                            Int32Rect.Empty,
+                            BitmapSizeOptions.FromEmptyOptions());
+
+                        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                        if (hwnd != IntPtr.Zero)
                         {
                             SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_BIG, ico.Handle);
                             SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_SMALL, ico.Handle);
@@ -81,12 +87,6 @@ namespace MouseAndKeyCounter
         {
             _isInitializing = true;
             _startMinimized = startMinimized;
-
-            try
-            {
-                this.Icon = BitmapFrame.Create(new Uri("pack://application:,,,/Resources/app.ico", UriKind.RelativeOrAbsolute));
-            }
-            catch { }
 
             _storageService = new StorageService();
             _stats = _storageService.Load();

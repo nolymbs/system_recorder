@@ -9,8 +9,7 @@
         Background="Transparent"
         ResizeMode="CanResizeWithGrip"
         ShowInTaskbar="True"
-        Topmost="False"
-        Icon="pack://application:,,,/Resources/app.ico">
+        Topmost="False">
 
     <Window.Resources>
         <!-- Color Palette -->

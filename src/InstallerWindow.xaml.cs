@@ -31,13 +31,6 @@ namespace MouseAndKeyCounter
 
             try
             {
-                this.Icon = System.Windows.Media.Imaging.BitmapFrame.Create(
-                    new Uri("pack://application:,,,/Resources/app.ico", UriKind.RelativeOrAbsolute));
-            }
-            catch { }
-
-            try
-            {
                 TxtInstallPath.Text = InstallService.GetDefaultInstallDirectory();
             }
             catch { }
@@ -46,15 +39,25 @@ namespace MouseAndKeyCounter
         protected override void OnSourceInitialized(EventArgs e)
         {
             base.OnSourceInitialized(e);
+            ApplyWindowAndTaskbarIcon();
+        }
+
+        private void ApplyWindowAndTaskbarIcon()
+        {
             try
             {
-                IntPtr hwnd = new WindowInteropHelper(this).Handle;
-                if (hwnd != IntPtr.Zero)
+                string exePath = Process.GetCurrentProcess().MainModule.FileName;
+                using (var ico = System.Drawing.Icon.ExtractAssociatedIcon(exePath))
                 {
-                    var sri = Application.GetResourceStream(new Uri("pack://application:,,,/Resources/app.ico"));
-                    if (sri != null && sri.Stream != null)
+                    if (ico != null)
                     {
-                        using (var ico = new System.Drawing.Icon(sri.Stream))
+                        this.Icon = Imaging.CreateBitmapSourceFromHIcon(
+                            ico.Handle,
+                            Int32Rect.Empty,
+                            System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+
+                        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                        if (hwnd != IntPtr.Zero)
                         {
                             SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_BIG, ico.Handle);
                             SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_SMALL, ico.Handle);
