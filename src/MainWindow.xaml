@@ -8,7 +8,8 @@
         AllowsTransparency="True"
         Background="Transparent"
         ResizeMode="CanResizeWithGrip"
-        ShowInTaskbar="True"
+        ShowInTaskbar="False"
+        Visibility="Hidden"
         Topmost="False"
         Icon="pack://application:,,,/SystemRecorder;component/Resources/app.ico">
 

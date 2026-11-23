@@ -82,15 +82,6 @@ namespace MouseAndKeyCounter
             }
         }
 
-        private void BtnRunPortable_Click(object sender, RoutedEventArgs e)
-        {
-            // Run main window directly without installation
-            MainWindow main = new MainWindow(false);
-            Application.Current.MainWindow = main;
-            main.ShowWindow();
-            this.Close();
-        }
-
         private void BtnCancel_Click(object sender, RoutedEventArgs e)
         {
             Application.Current.Shutdown();
@@ -123,7 +114,6 @@ namespace MouseAndKeyCounter
 
             BtnInstall.IsEnabled = false;
             BtnBrowse.IsEnabled = false;
-            BtnRunPortable.IsEnabled = false;
             PrgInstall.Visibility = Visibility.Visible;
             PrgInstall.IsIndeterminate = true;
             TxtStatus.Text = "Installing System Recorder to Program Files...";
@@ -160,7 +150,6 @@ namespace MouseAndKeyCounter
                 TxtStatus.Text = "Installation failed: " + error;
                 BtnInstall.IsEnabled = true;
                 BtnBrowse.IsEnabled = true;
-                BtnRunPortable.IsEnabled = true;
                 MessageBox.Show("Installation failed:\n" + error, "Setup Error", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }

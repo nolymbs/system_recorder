@@ -83,6 +83,13 @@ namespace MouseAndKeyCounter
             _isInitializing = true;
             _startMinimized = startMinimized;
 
+            if (_startMinimized)
+            {
+                ShowInTaskbar = false;
+                Visibility = Visibility.Hidden;
+                WindowState = WindowState.Minimized;
+            }
+
             try
             {
                 var img = AppIconHelper.GetAppImageSource();
@@ -1215,9 +1222,17 @@ namespace MouseAndKeyCounter
 
             try
             {
-                string iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Resources", "app.ico");
-                if (File.Exists(iconPath)) _notifyIcon.Icon = new DrawingIcon(iconPath);
-                else _notifyIcon.Icon = DrawingSystemIcons.Application;
+                var appIco = AppIconHelper.GetAppIcon();
+                if (appIco != null)
+                {
+                    _notifyIcon.Icon = appIco;
+                }
+                else
+                {
+                    string iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Resources", "app.ico");
+                    if (File.Exists(iconPath)) _notifyIcon.Icon = new DrawingIcon(iconPath);
+                    else _notifyIcon.Icon = DrawingSystemIcons.Application;
+                }
             }
             catch { _notifyIcon.Icon = DrawingSystemIcons.Application; }
 
@@ -1240,6 +1255,7 @@ namespace MouseAndKeyCounter
         public void ShowWindow()
         {
             ShowInTaskbar = true;
+            Visibility = Visibility.Visible;
             Show();
             WindowState = WindowState.Normal;
             Activate();

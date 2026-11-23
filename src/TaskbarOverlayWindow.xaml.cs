@@ -80,6 +80,9 @@ namespace MouseAndKeyCounter
         [DllImport("user32.dll")]
         private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_NOACTIVATE = 0x08000000;
@@ -293,10 +296,13 @@ namespace MouseAndKeyCounter
                 }
 
                 RECT tbRect;
-                if (!GetWindowRect(taskbarHwnd, out tbRect) || (tbRect.Bottom - tbRect.Top <= 0))
+                if (!GetWindowRect(taskbarHwnd, out tbRect) || (tbRect.Bottom - tbRect.Top <= 4))
                 {
                     return true;
                 }
+
+                uint shellPid = 0;
+                GetWindowThreadProcessId(taskbarHwnd, out shellPid);
 
                 IntPtr myHwnd = IntPtr.Zero;
                 try
@@ -309,45 +315,49 @@ namespace MouseAndKeyCounter
                 IntPtr fgHwnd = GetForegroundWindow();
                 if (fgHwnd != IntPtr.Zero && fgHwnd != taskbarHwnd && fgHwnd != myHwnd)
                 {
-                    StringBuilder sbClass = new StringBuilder(256);
-                    GetClassName(fgHwnd, sbClass, sbClass.Capacity);
-                    string className = sbClass.ToString();
+                    uint fgPid = 0;
+                    GetWindowThreadProcessId(fgHwnd, out fgPid);
 
-                    // Ignore desktop and shell worker windows
-                    if (!className.Equals("Progman", StringComparison.OrdinalIgnoreCase) &&
-                        !className.Equals("WorkerW", StringComparison.OrdinalIgnoreCase) &&
-                        !className.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) &&
-                        !className.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase))
+                    // If foreground window belongs to Windows Shell (explorer.exe), it is NOT a game
+                    if (shellPid == 0 || fgPid != shellPid)
                     {
-                        if (IsWindowVisible(fgHwnd) && !IsIconic(fgHwnd))
-                        {
-                            RECT fgRect;
-                            if (GetWindowRect(fgHwnd, out fgRect))
-                            {
-                                // 1. Check if foreground window covers taskbar rectangle completely
-                                if (fgRect.Left <= tbRect.Left && fgRect.Right >= tbRect.Right &&
-                                    fgRect.Top <= tbRect.Top && fgRect.Bottom >= tbRect.Bottom)
-                                {
-                                    return true;
-                                }
+                        StringBuilder sbClass = new StringBuilder(256);
+                        GetClassName(fgHwnd, sbClass, sbClass.Capacity);
+                        string className = sbClass.ToString();
 
-                                // 2. Check if foreground window is fullscreen or borderless fullscreen on monitor
-                                IntPtr hMon = MonitorFromWindow(fgHwnd, MONITOR_DEFAULTTONEAREST);
-                                if (hMon != IntPtr.Zero)
+                        // Ignore desktop, shell worker, and shell flyout windows
+                        if (!IsShellOrSystemWindow(className))
+                        {
+                            if (IsWindowVisible(fgHwnd) && !IsIconic(fgHwnd))
+                            {
+                                RECT fgRect;
+                                if (GetWindowRect(fgHwnd, out fgRect))
                                 {
-                                    MONITORINFO mi = new MONITORINFO();
-                                    mi.cbSize = Marshal.SizeOf(mi);
-                                    if (GetMonitorInfo(hMon, ref mi))
+                                    // 1. Check if foreground window covers taskbar rectangle completely
+                                    if (fgRect.Left <= tbRect.Left + 2 && fgRect.Right >= tbRect.Right - 2 &&
+                                        fgRect.Top <= tbRect.Top + 2 && fgRect.Bottom >= tbRect.Bottom - 2)
                                     {
-                                        if (fgRect.Left <= mi.rcMonitor.Left &&
-                                            fgRect.Top <= mi.rcMonitor.Top &&
-                                            fgRect.Right >= mi.rcMonitor.Right &&
-                                            fgRect.Bottom >= mi.rcMonitor.Bottom)
+                                        return true;
+                                    }
+
+                                    // 2. Check if foreground window is fullscreen or borderless fullscreen on monitor
+                                    IntPtr hMon = MonitorFromWindow(fgHwnd, MONITOR_DEFAULTTONEAREST);
+                                    if (hMon != IntPtr.Zero)
+                                    {
+                                        MONITORINFO mi = new MONITORINFO();
+                                        mi.cbSize = Marshal.SizeOf(mi);
+                                        if (GetMonitorInfo(hMon, ref mi))
                                         {
-                                            IntPtr myMon = myHwnd != IntPtr.Zero ? MonitorFromWindow(myHwnd, MONITOR_DEFAULTTONEAREST) : IntPtr.Zero;
-                                            if (myMon == IntPtr.Zero || myMon == hMon)
+                                            if (fgRect.Left <= mi.rcMonitor.Left + 2 &&
+                                                fgRect.Top <= mi.rcMonitor.Top + 2 &&
+                                                fgRect.Right >= mi.rcMonitor.Right - 2 &&
+                                                fgRect.Bottom >= mi.rcMonitor.Bottom - 2)
                                             {
-                                                return true; // Game is running in fullscreen/borderless
+                                                IntPtr myMon = myHwnd != IntPtr.Zero ? MonitorFromWindow(myHwnd, MONITOR_DEFAULTTONEAREST) : IntPtr.Zero;
+                                                if (myMon == IntPtr.Zero || myMon == hMon)
+                                                {
+                                                    return true; // Game is running in fullscreen/borderless
+                                                }
                                             }
                                         }
                                     }
@@ -357,12 +367,12 @@ namespace MouseAndKeyCounter
                     }
                 }
 
-                // 3. Probe test: check whether another window is on top of the taskbar
+                // 3. Probe test: check whether another non-shell window is physically covering the taskbar
                 POINT[] probePoints = new POINT[]
                 {
-                    new POINT { X = tbRect.Left + 20, Y = (tbRect.Top + tbRect.Bottom) / 2 },
+                    new POINT { X = tbRect.Left + 25, Y = (tbRect.Top + tbRect.Bottom) / 2 },
                     new POINT { X = (tbRect.Left + tbRect.Right) / 2, Y = (tbRect.Top + tbRect.Bottom) / 2 },
-                    new POINT { X = Math.Max(tbRect.Left + 20, tbRect.Right - 50), Y = (tbRect.Top + tbRect.Bottom) / 2 }
+                    new POINT { X = Math.Max(tbRect.Left + 25, tbRect.Right - 50), Y = (tbRect.Top + tbRect.Bottom) / 2 }
                 };
 
                 int coveredCount = 0;
@@ -374,11 +384,18 @@ namespace MouseAndKeyCounter
                         IntPtr root = GetAncestor(wnd, GA_ROOT);
                         if (root != taskbarHwnd && root != myHwnd && root != IntPtr.Zero)
                         {
+                            uint rootPid = 0;
+                            GetWindowThreadProcessId(root, out rootPid);
+                            if (shellPid != 0 && rootPid == shellPid)
+                            {
+                                // Belongs to Windows Shell (tray overflow, flyouts, light dismiss) -> not covering
+                                continue;
+                            }
+
                             StringBuilder sb = new StringBuilder(256);
                             GetClassName(root, sb, sb.Capacity);
                             string c = sb.ToString();
-                            if (!c.Equals("Progman", StringComparison.OrdinalIgnoreCase) &&
-                                !c.Equals("WorkerW", StringComparison.OrdinalIgnoreCase))
+                            if (!IsShellOrSystemWindow(c))
                             {
                                 coveredCount++;
                             }
@@ -394,6 +411,21 @@ namespace MouseAndKeyCounter
             catch { }
 
             return false;
+        }
+
+        private static bool IsShellOrSystemWindow(string className)
+        {
+            if (string.IsNullOrEmpty(className)) return false;
+            return className.Equals("Progman", StringComparison.OrdinalIgnoreCase) ||
+                   className.Equals("WorkerW", StringComparison.OrdinalIgnoreCase) ||
+                   className.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                   className.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                   className.IndexOf("Overflow", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   className.IndexOf("XamlIsland", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   className.IndexOf("Flyout", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   className.IndexOf("Shell_LightDismiss", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   className.IndexOf("Windows.UI.Core", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   className.IndexOf("PopupHost", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         public void DockToTaskbar()

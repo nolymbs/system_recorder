@@ -47,7 +47,8 @@ namespace MouseAndKeyCounter.Services
                         string exePath = GetExecutablePath();
                         string command = string.Format("\"{0}\" --minimized", exePath);
                         key.SetValue(PrimaryAppName, command);
-                        key.SetValue(LegacyAppName, command);
+                        // Clean up legacy key so Windows never launches duplicate instances on startup
+                        if (key.GetValue(LegacyAppName) != null) key.DeleteValue(LegacyAppName, false);
                     }
                     else
                     {
@@ -70,19 +71,21 @@ namespace MouseAndKeyCounter.Services
                 {
                     if (key == null) return;
 
-                    string[] keys = new[] { PrimaryAppName, LegacyAppName };
-                    foreach (string k in keys)
+                    // Clean up legacy duplicate name
+                    if (key.GetValue(LegacyAppName) != null)
                     {
-                        object val = key.GetValue(k);
-                        if (val != null)
+                        key.DeleteValue(LegacyAppName, false);
+                    }
+
+                    object val = key.GetValue(PrimaryAppName);
+                    if (val != null)
+                    {
+                        string s = val.ToString();
+                        if (!s.Contains("--minimized") && !s.Contains("/minimized"))
                         {
-                            string s = val.ToString();
-                            if (!s.Contains("--minimized") && !s.Contains("/minimized"))
-                            {
-                                string exePath = GetExecutablePath();
-                                string command = string.Format("\"{0}\" --minimized", exePath);
-                                key.SetValue(k, command);
-                            }
+                            string exePath = GetExecutablePath();
+                            string command = string.Format("\"{0}\" --minimized", exePath);
+                            key.SetValue(PrimaryAppName, command);
                         }
                     }
                 }

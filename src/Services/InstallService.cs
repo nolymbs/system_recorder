@@ -241,16 +241,20 @@ namespace MouseAndKeyCounter.Services
                 {
                     if (runKey != null)
                     {
+                        // Clean up legacy duplicate name
+                        if (runKey.GetValue("MouseAndKeyCounter") != null)
+                        {
+                            runKey.DeleteValue("MouseAndKeyCounter", false);
+                        }
+
                         if (startWithWindows)
                         {
                             string cmd = string.Format("\"{0}\" --minimized", targetExe);
                             runKey.SetValue(AppRegistryKey, cmd);
-                            runKey.SetValue("MouseAndKeyCounter", cmd);
                         }
                         else
                         {
                             runKey.DeleteValue(AppRegistryKey, false);
-                            runKey.DeleteValue("MouseAndKeyCounter", false);
                         }
                     }
                 }

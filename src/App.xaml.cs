@@ -214,6 +214,14 @@ namespace MouseAndKeyCounter
 
             if (!createdNew)
             {
+                if (startMinimized)
+                {
+                    // Boot startup / background invocation when instance is already running
+                    // Silently exit without waking the existing instance!
+                    Shutdown();
+                    return;
+                }
+
                 // App already running - signal existing background instance to show its window
                 try
                 {

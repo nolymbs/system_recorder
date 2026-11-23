@@ -105,7 +105,7 @@
         <!-- Bottom Controls -->
         <Border Grid.Row="2" Background="{StaticResource CardBgBrush}" BorderBrush="{StaticResource BorderLightBrush}" BorderThickness="0,1,0,0" Padding="24,12">
             <Grid>
-                <Button x:Name="BtnRunPortable" Content="Run Portably" Style="{StaticResource BtnSecondary}" HorizontalAlignment="Left" Click="BtnRunPortable_Click"/>
+                <TextBlock Text="Installer configures Program Files, shortcuts &amp; startup" FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" HorizontalAlignment="Left"/>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button x:Name="BtnInstall" Content="Install &amp; Start" Style="{StaticResource BtnPrimary}" Width="120" Click="BtnInstall_Click"/>
                     <Button x:Name="BtnCancel" Content="Cancel" Style="{StaticResource BtnSecondary}" Margin="8,0,0,0" Click="BtnCancel_Click"/>
