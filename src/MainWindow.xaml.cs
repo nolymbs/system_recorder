@@ -236,85 +236,118 @@ namespace MouseAndKeyCounter
 
         private void SecondTimer_Tick(object sender, EventArgs e)
         {
-            DayStat today = _stats.GetOrCreateToday();
-
-            // 1. System Uptime
-            long bootTodaySecs = UptimeService.GetCurrentSessionUptimeSecondsToday();
-            if (today.UptimeSeconds < bootTodaySecs)
-                today.UptimeSeconds = bootTodaySecs;
-            else
-                today.UptimeSeconds = Math.Min(86400, today.UptimeSeconds + 1);
-
-            // 2. Active Window Program Tracking
-            string activeApp = _activeWindowService.CheckActiveProgram();
-            if (!string.IsNullOrEmpty(activeApp))
+            try
             {
-                if (!today.AppDurations.ContainsKey(activeApp)) today.AppDurations[activeApp] = 0;
-                today.AppDurations[activeApp] += 1;
+                DayStat today = _stats.GetOrCreateToday();
 
-                if (!_stats.AllTimeAppDurations.ContainsKey(activeApp)) _stats.AllTimeAppDurations[activeApp] = 0;
-                _stats.AllTimeAppDurations[activeApp] += 1;
-            }
-
-            // 3. Network Monitoring & Speed Calculation (INTERNET TRAFFIC ONLY · NO DISK I/O)
-            NetworkDelta netDelta = _networkService.UpdateNetworkStats();
-            long deltaRx = netDelta.DeltaRx;
-            long deltaTx = netDelta.DeltaTx;
-            if (deltaRx > 0 || deltaTx > 0)
-            {
-                today.DownloadBytes += deltaRx;
-                today.UploadBytes += deltaTx;
-                _stats.AllTimeDownloadBytes += deltaRx;
-                _stats.AllTimeUploadBytes += deltaTx;
-
-                // Attribute Internet traffic to active communicating processes (EXCLUDES DISK I/O)
-                string activeProc = _activeWindowService != null ? _activeWindowService.CurrentActiveProgram : null;
-                Dictionary<string, ProcessNetUsage> procDeltas = _networkService.SampleProcessInternetUsage(deltaRx, deltaTx, activeProc);
-                foreach (KeyValuePair<string, ProcessNetUsage> kvp in procDeltas)
+                // 1. System Uptime
+                try
                 {
-                    string pName = kvp.Key;
-                    long r = kvp.Value.ReadBytes;  // Internet download bytes
-                    long w = kvp.Value.WriteBytes; // Internet upload bytes
+                    long bootTodaySecs = UptimeService.GetCurrentSessionUptimeSecondsToday();
+                    if (today.UptimeSeconds < bootTodaySecs)
+                        today.UptimeSeconds = bootTodaySecs;
+                    else
+                        today.UptimeSeconds = Math.Min(86400, today.UptimeSeconds + 1);
+                }
+                catch { }
 
-                    if (r > 0)
+                // 2. Active Window Program Tracking
+                try
+                {
+                    string activeApp = _activeWindowService.CheckActiveProgram();
+                    if (!string.IsNullOrEmpty(activeApp))
                     {
-                        if (!today.AppDownloads.ContainsKey(pName)) today.AppDownloads[pName] = 0;
-                        today.AppDownloads[pName] += r;
+                        if (!today.AppDurations.ContainsKey(activeApp)) today.AppDurations[activeApp] = 0;
+                        today.AppDurations[activeApp] += 1;
 
-                        if (!_stats.AllTimeAppDownloads.ContainsKey(pName)) _stats.AllTimeAppDownloads[pName] = 0;
-                        _stats.AllTimeAppDownloads[pName] += r;
-                    }
-
-                    if (w > 0)
-                    {
-                        if (!today.AppUploads.ContainsKey(pName)) today.AppUploads[pName] = 0;
-                        today.AppUploads[pName] += w;
-
-                        if (!_stats.AllTimeAppUploads.ContainsKey(pName)) _stats.AllTimeAppUploads[pName] = 0;
-                        _stats.AllTimeAppUploads[pName] += w;
+                        if (!_stats.AllTimeAppDurations.ContainsKey(activeApp)) _stats.AllTimeAppDurations[activeApp] = 0;
+                        _stats.AllTimeAppDurations[activeApp] += 1;
                     }
                 }
+                catch { }
+
+                // 3. Network Monitoring & Speed Calculation (INTERNET TRAFFIC ONLY · NO DISK I/O)
+                double upSpeed = 0;
+                double downSpeed = 0;
+                try
+                {
+                    NetworkDelta netDelta = _networkService.UpdateNetworkStats();
+                    long deltaRx = netDelta.DeltaRx;
+                    long deltaTx = netDelta.DeltaTx;
+                    if (deltaRx > 0 || deltaTx > 0)
+                    {
+                        today.DownloadBytes += deltaRx;
+                        today.UploadBytes += deltaTx;
+                        _stats.AllTimeDownloadBytes += deltaRx;
+                        _stats.AllTimeUploadBytes += deltaTx;
+
+                        // Attribute Internet traffic to active communicating processes (EXCLUDES DISK I/O)
+                        string activeProc = _activeWindowService != null ? _activeWindowService.CurrentActiveProgram : null;
+                        Dictionary<string, ProcessNetUsage> procDeltas = _networkService.SampleProcessInternetUsage(deltaRx, deltaTx, activeProc);
+                        foreach (KeyValuePair<string, ProcessNetUsage> kvp in procDeltas)
+                        {
+                            string pName = kvp.Key;
+                            long r = kvp.Value.ReadBytes;  // Internet download bytes
+                            long w = kvp.Value.WriteBytes; // Internet upload bytes
+
+                            if (r > 0)
+                            {
+                                if (!today.AppDownloads.ContainsKey(pName)) today.AppDownloads[pName] = 0;
+                                today.AppDownloads[pName] += r;
+
+                                if (!_stats.AllTimeAppDownloads.ContainsKey(pName)) _stats.AllTimeAppDownloads[pName] = 0;
+                                _stats.AllTimeAppDownloads[pName] += r;
+                            }
+
+                            if (w > 0)
+                            {
+                                if (!today.AppUploads.ContainsKey(pName)) today.AppUploads[pName] = 0;
+                                today.AppUploads[pName] += w;
+
+                                if (!_stats.AllTimeAppUploads.ContainsKey(pName)) _stats.AllTimeAppUploads[pName] = 0;
+                                _stats.AllTimeAppUploads[pName] += w;
+                            }
+                        }
+                    }
+
+                    upSpeed = _networkService.CurrentUploadSpeed;
+                    downSpeed = _networkService.CurrentDownloadSpeed;
+                }
+                catch { }
+
+                // 4. Hardware System Metrics (CPU% & RAM%)
+                double cpu = 0;
+                double ram = 0;
+                try
+                {
+                    _metricsService.UpdateMetrics();
+                    cpu = _metricsService.CurrentCpuPercent;
+                    ram = _metricsService.CurrentRamPercent;
+                }
+                catch { }
+
+                // 5. Update Taskbar Overlay
+                try
+                {
+                    if (_overlayWindow != null)
+                    {
+                        _overlayWindow.UpdateMetrics(cpu, ram, upSpeed, downSpeed);
+                    }
+                }
+                catch { }
+
+                _isDirty = true;
+
+                // Update UI widgets
+                try
+                {
+                    RefreshLivePanel();
+                    if (ViewActivePrograms != null && ViewActivePrograms.Visibility == Visibility.Visible) RefreshActiveProgramsUi();
+                    if (ViewNetworkData != null && ViewNetworkData.Visibility == Visibility.Visible) RefreshNetworkBoxes();
+                }
+                catch { }
             }
-
-            // 4. Hardware System Metrics (CPU% & RAM%)
-            _metricsService.UpdateMetrics();
-            double cpu = _metricsService.CurrentCpuPercent;
-            double ram = _metricsService.CurrentRamPercent;
-            double upSpeed = _networkService.CurrentUploadSpeed;
-            double downSpeed = _networkService.CurrentDownloadSpeed;
-
-            // 5. Update Taskbar Overlay
-            if (_overlayWindow != null && _overlayWindow.IsLoaded)
-            {
-                _overlayWindow.UpdateMetrics(cpu, ram, upSpeed, downSpeed);
-            }
-
-            _isDirty = true;
-
-            // Update UI widgets
-            RefreshLivePanel();
-            if (ViewActivePrograms.Visibility == Visibility.Visible) RefreshActiveProgramsUi();
-            if (ViewNetworkData.Visibility == Visibility.Visible) RefreshNetworkBoxes();
+            catch { }
         }
 
         private void RefreshLivePanel()

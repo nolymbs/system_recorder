@@ -87,9 +87,12 @@ namespace MouseAndKeyCounter
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_NOACTIVATE = 0x08000000;
 
+        private const uint SWP_NOSIZE = 0x0001;
         private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_NOZORDER = 0x0004;
         private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_SHOWWINDOW = 0x0040;
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 
         private const uint GA_ROOT = 2;
         private const uint MONITOR_DEFAULTTONEAREST = 2;
@@ -131,10 +134,17 @@ namespace MouseAndKeyCounter
                 DockToTaskbar();
             }
 
-            // Real-time 300ms monitoring to detect fullscreen games, borderless fullscreen, and obscured taskbar
+            // Real-time monitoring to detect fullscreen games and media (400ms tick)
             _visibilityTimer = new DispatcherTimer();
-            _visibilityTimer.Interval = TimeSpan.FromMilliseconds(300);
-            _visibilityTimer.Tick += (s, ev) => CheckFullscreenAndTaskbarVisibility();
+            _visibilityTimer.Interval = TimeSpan.FromMilliseconds(400);
+            _visibilityTimer.Tick += (s, ev) =>
+            {
+                try
+                {
+                    CheckFullscreenAndTaskbarVisibility();
+                }
+                catch { }
+            };
             _visibilityTimer.Start();
         }
 
@@ -225,63 +235,75 @@ namespace MouseAndKeyCounter
 
         public void UpdateMetrics(double cpu, double ram, double upSpeed, double downSpeed)
         {
-            if (PnlCpu.Visibility == Visibility.Visible)
+            try
             {
-                TxtCpu.Text = string.Format("{0:F0}%", cpu);
-            }
-            if (PnlRam.Visibility == Visibility.Visible)
-            {
-                TxtRam.Text = string.Format("{0:F0}%", ram);
-            }
-            if (PnlUpload.Visibility == Visibility.Visible)
-            {
-                TxtUpload.Text = NetworkMonitorService.FormatSpeed(upSpeed);
-            }
-            if (PnlDownload.Visibility == Visibility.Visible)
-            {
-                TxtDownload.Text = NetworkMonitorService.FormatSpeed(downSpeed);
-            }
-
-            if (_config.IsPinnedToTaskbar)
-            {
-                _dockCounter++;
-                if (_dockCounter % 2 == 0) // Keep taskbar alignment locked and space reserved
+                if (PnlCpu != null && PnlCpu.Visibility == Visibility.Visible && TxtCpu != null)
                 {
-                    DockToTaskbar();
+                    TxtCpu.Text = string.Format("{0:F0}%", cpu);
                 }
-            }
+                if (PnlRam != null && PnlRam.Visibility == Visibility.Visible && TxtRam != null)
+                {
+                    TxtRam.Text = string.Format("{0:F0}%", ram);
+                }
+                if (PnlUpload != null && PnlUpload.Visibility == Visibility.Visible && TxtUpload != null)
+                {
+                    TxtUpload.Text = NetworkMonitorService.FormatSpeed(upSpeed);
+                }
+                if (PnlDownload != null && PnlDownload.Visibility == Visibility.Visible && TxtDownload != null)
+                {
+                    TxtDownload.Text = NetworkMonitorService.FormatSpeed(downSpeed);
+                }
 
-            CheckFullscreenAndTaskbarVisibility();
+                if (_config != null && _config.IsPinnedToTaskbar)
+                {
+                    _dockCounter++;
+                    if (_dockCounter % 2 == 0) // Re-dock alignment every 2 seconds
+                    {
+                        DockToTaskbar();
+                    }
+                }
+
+                CheckFullscreenAndTaskbarVisibility();
+            }
+            catch { }
         }
 
         private void CheckFullscreenAndTaskbarVisibility()
         {
-            if (_config == null || !_config.ShowOverlay)
+            try
             {
-                if (Visibility != Visibility.Collapsed) Visibility = Visibility.Collapsed;
-                return;
-            }
-
-            bool covered = IsFullscreenOrTaskbarCovered();
-
-            if (covered)
-            {
-                if (!_isTemporarilyHidden)
+                if (_config == null || !_config.ShowOverlay)
                 {
-                    _isTemporarilyHidden = true;
-                    Topmost = false;
-                    Visibility = Visibility.Hidden;
+                    if (Visibility != Visibility.Collapsed) Visibility = Visibility.Collapsed;
+                    return;
+                }
+
+                bool covered = IsFullscreenOrTaskbarCovered();
+
+                if (covered)
+                {
+                    if (!_isTemporarilyHidden)
+                    {
+                        _isTemporarilyHidden = true;
+                        Topmost = false;
+                        Visibility = Visibility.Hidden;
+                    }
+                }
+                else
+                {
+                    if (_isTemporarilyHidden || Visibility != Visibility.Visible)
+                    {
+                        _isTemporarilyHidden = false;
+                        Visibility = Visibility.Visible;
+                        Topmost = true;
+                        if (_config.IsPinnedToTaskbar)
+                        {
+                            DockToTaskbar();
+                        }
+                    }
                 }
             }
-            else
-            {
-                if (_isTemporarilyHidden || Visibility != Visibility.Visible)
-                {
-                    _isTemporarilyHidden = false;
-                    Visibility = Visibility.Visible;
-                    Topmost = true;
-                }
-            }
+            catch { }
         }
 
         private bool IsFullscreenOrTaskbarCovered()
@@ -291,13 +313,14 @@ namespace MouseAndKeyCounter
                 IntPtr taskbarHwnd = FindWindow("Shell_TrayWnd", null);
                 if (taskbarHwnd == IntPtr.Zero || !IsWindowVisible(taskbarHwnd))
                 {
-                    // Taskbar is hidden or doesn't exist (e.g. game hid it) -> hide overlay
+                    // Taskbar is hidden or doesn't exist (e.g. exclusive fullscreen game hid it)
                     return true;
                 }
 
                 RECT tbRect;
                 if (!GetWindowRect(taskbarHwnd, out tbRect) || (tbRect.Bottom - tbRect.Top <= 4))
                 {
+                    // Taskbar is auto-hidden (rolled off-screen)
                     return true;
                 }
 
@@ -356,7 +379,7 @@ namespace MouseAndKeyCounter
                                                 IntPtr myMon = myHwnd != IntPtr.Zero ? MonitorFromWindow(myHwnd, MONITOR_DEFAULTTONEAREST) : IntPtr.Zero;
                                                 if (myMon == IntPtr.Zero || myMon == hMon)
                                                 {
-                                                    return true; // Game is running in fullscreen/borderless
+                                                    return true; // Game or media is running in fullscreen/borderless
                                                 }
                                             }
                                         }
@@ -365,47 +388,6 @@ namespace MouseAndKeyCounter
                             }
                         }
                     }
-                }
-
-                // 3. Probe test: check whether another non-shell window is physically covering the taskbar
-                POINT[] probePoints = new POINT[]
-                {
-                    new POINT { X = tbRect.Left + 25, Y = (tbRect.Top + tbRect.Bottom) / 2 },
-                    new POINT { X = (tbRect.Left + tbRect.Right) / 2, Y = (tbRect.Top + tbRect.Bottom) / 2 },
-                    new POINT { X = Math.Max(tbRect.Left + 25, tbRect.Right - 50), Y = (tbRect.Top + tbRect.Bottom) / 2 }
-                };
-
-                int coveredCount = 0;
-                foreach (POINT pt in probePoints)
-                {
-                    IntPtr wnd = WindowFromPoint(pt);
-                    if (wnd != IntPtr.Zero)
-                    {
-                        IntPtr root = GetAncestor(wnd, GA_ROOT);
-                        if (root != taskbarHwnd && root != myHwnd && root != IntPtr.Zero)
-                        {
-                            uint rootPid = 0;
-                            GetWindowThreadProcessId(root, out rootPid);
-                            if (shellPid != 0 && rootPid == shellPid)
-                            {
-                                // Belongs to Windows Shell (tray overflow, flyouts, light dismiss) -> not covering
-                                continue;
-                            }
-
-                            StringBuilder sb = new StringBuilder(256);
-                            GetClassName(root, sb, sb.Capacity);
-                            string c = sb.ToString();
-                            if (!IsShellOrSystemWindow(c))
-                            {
-                                coveredCount++;
-                            }
-                        }
-                    }
-                }
-
-                if (coveredCount >= 2)
-                {
-                    return true; // The taskbar is obscured by another window placed over it
                 }
             }
             catch { }
@@ -442,7 +424,6 @@ namespace MouseAndKeyCounter
                         RECT trayRect;
                         double tbHeight = tbRect.Bottom - tbRect.Top;
 
-                        UpdateLayout();
                         double targetW = Width > 0 ? Width : 146;
                         double targetH = Height > 0 ? Height : Math.Max(26, tbHeight - 4);
 
@@ -458,8 +439,17 @@ namespace MouseAndKeyCounter
                             targetLeft = Math.Max(0, tbRect.Right - (int)targetW - 120);
                         }
 
-                        Left = targetLeft;
-                        Top = targetTop;
+                        IntPtr myHwnd = IntPtr.Zero;
+                        try { myHwnd = new WindowInteropHelper(this).Handle; } catch { }
+
+                        if (myHwnd != IntPtr.Zero)
+                        {
+                            // Keep topmost without stealing focus or activating
+                            SetWindowPos(myHwnd, HWND_TOPMOST, targetLeft, targetTop, (int)targetW, (int)targetH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                        }
+
+                        if (Math.Abs(Left - targetLeft) > 1) Left = targetLeft;
+                        if (Math.Abs(Top - targetTop) > 1) Top = targetTop;
 
                         ReserveTaskbarSpace(taskbarHwnd, targetLeft);
                         SavePosition();
@@ -470,8 +460,12 @@ namespace MouseAndKeyCounter
             catch { }
 
             // Fallback: bottom right of primary screen
-            Left = SystemParameters.WorkArea.Right - (ActualWidth > 0 ? ActualWidth : 125) - 10;
-            Top = SystemParameters.WorkArea.Bottom - (ActualHeight > 0 ? ActualHeight : 32) - 4;
+            double fbW = ActualWidth > 0 ? ActualWidth : 125;
+            double fbH = ActualHeight > 0 ? ActualHeight : 32;
+            double fbLeft = SystemParameters.WorkArea.Right - fbW - 10;
+            double fbTop = SystemParameters.WorkArea.Bottom - fbH - 4;
+            if (Math.Abs(Left - fbLeft) > 1) Left = fbLeft;
+            if (Math.Abs(Top - fbTop) > 1) Top = fbTop;
             SavePosition();
         }
 
@@ -541,8 +535,11 @@ namespace MouseAndKeyCounter
         {
             if (_config != null && IsLoaded && Left > 0 && Top > 0)
             {
-                _config.OverlayX = Left;
-                _config.OverlayY = Top;
+                if (Math.Abs(_config.OverlayX - Left) > 1 || Math.Abs(_config.OverlayY - Top) > 1)
+                {
+                    _config.OverlayX = Left;
+                    _config.OverlayY = Top;
+                }
             }
         }
 

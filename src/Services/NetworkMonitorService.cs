@@ -110,11 +110,26 @@ namespace MouseAndKeyCounter.Services
                 {
                     try
                     {
-                        IPv4InterfaceStatistics stats = ni.GetIPv4Statistics();
-                        currentRx += stats.BytesReceived;
-                        currentTx += stats.BytesSent;
+                        IPInterfaceStatistics stats = ni.GetIPStatistics();
+                        if (stats != null)
+                        {
+                            currentRx += stats.BytesReceived;
+                            currentTx += stats.BytesSent;
+                        }
                     }
-                    catch { }
+                    catch
+                    {
+                        try
+                        {
+                            IPv4InterfaceStatistics stats4 = ni.GetIPv4Statistics();
+                            if (stats4 != null)
+                            {
+                                currentRx += stats4.BytesReceived;
+                                currentTx += stats4.BytesSent;
+                            }
+                        }
+                        catch { }
+                    }
                 }
             }
             catch { }
@@ -128,11 +143,24 @@ namespace MouseAndKeyCounter.Services
 
             if (_lastTotalRx != -1 && _lastTotalTx != -1)
             {
+                // Momentary interface drop / reconnect guard: keep baseline intact and report 0
+                if (currentRx == 0 && currentTx == 0 && _lastTotalRx > 0)
+                {
+                    CurrentDownloadSpeed = 0;
+                    CurrentUploadSpeed = 0;
+                    return new NetworkDelta(0, 0);
+                }
+
                 if (currentRx >= _lastTotalRx) deltaRx = currentRx - _lastTotalRx;
                 if (currentTx >= _lastTotalTx) deltaTx = currentTx - _lastTotalTx;
 
                 CurrentDownloadSpeed = deltaRx / seconds;
                 CurrentUploadSpeed = deltaTx / seconds;
+            }
+            else
+            {
+                CurrentDownloadSpeed = 0;
+                CurrentUploadSpeed = 0;
             }
 
             _lastTotalRx = currentRx;
@@ -289,14 +317,24 @@ namespace MouseAndKeyCounter.Services
         {
             List<int> pids = new List<int>();
 
-            // 1. IPv4 TCP Table
-            GetTcp4InternetPids(pids);
+            try
+            {
+                // 1. IPv4 TCP Table
+                GetTcp4InternetPids(pids);
 
-            // 2. IPv6 TCP Table
-            GetTcp6InternetPids(pids);
+                // 2. IPv6 TCP Table (if needed)
+                if (pids.Count < 25)
+                {
+                    GetTcp6InternetPids(pids);
+                }
 
-            // 3. IPv4 UDP Table
-            GetUdp4InternetPids(pids);
+                // 3. IPv4 UDP Table (if needed)
+                if (pids.Count < 25)
+                {
+                    GetUdp4InternetPids(pids);
+                }
+            }
+            catch { }
 
             return pids;
         }
@@ -453,7 +491,8 @@ namespace MouseAndKeyCounter.Services
             {
                 if (_pidNameCache.ContainsKey(pid))
                 {
-                    return _pidNameCache[pid];
+                    string cached = _pidNameCache[pid];
+                    return string.IsNullOrEmpty(cached) ? null : cached;
                 }
             }
 
@@ -465,7 +504,15 @@ namespace MouseAndKeyCounter.Services
                     name = p.ProcessName;
                 }
             }
-            catch { }
+            catch
+            {
+                // Cache dead/inaccessible PIDs as empty string to prevent repeated slow lookups
+                lock (_pidNameCache)
+                {
+                    _pidNameCache[pid] = string.Empty;
+                }
+                return null;
+            }
 
             if (string.IsNullOrEmpty(name)) return null;
 
