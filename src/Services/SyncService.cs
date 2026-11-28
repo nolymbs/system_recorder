@@ -205,7 +205,7 @@ namespace MouseAndKeyCounter.Services
             string baseUrl = NormalizeBaseUrl(rawUrl);
             if (string.IsNullOrEmpty(baseUrl))
             {
-                if (onResult != null) onResult(false, "Please enter a valid URL (e.g. https://my-server.com or http://localhost:8080).");
+                if (onResult != null) onResult(false, "Please enter a valid URL (e.g. https://my-server.com or http://localhost:8033).");
                 return;
             }
 

@@ -1,21 +1,21 @@
 services:
   system-recorder-backend:
-    build: .
+    image: ghcr.io/nolymbs/system_recorder:latest
     container_name: system-recorder-backend
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "8033:8033"
     environment:
       - ADMIN_USERNAME=admin
       - ADMIN_PASSWORD=changeme123
       - DB_PATH=/app/data/system_recorder.db
       - CONFIG_PATH=/app/config
-      - PORT=8080
+      - PORT=8033
     volumes:
-      - ./data:/app/data
-      - ./config:/app/config
+      - /Docker/systemrecorder/data:/app/data
+      - /Docker/systemrecorder/config:/app/config
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; r=urllib.request.urlopen('http://localhost:8080/'); assert r.status==200"]
+      test: ["CMD", "python", "-c", "import urllib.request; r=urllib.request.urlopen('http://localhost:8033/'); assert r.status==200"]
       interval: 30s
       timeout: 5s
       retries: 3

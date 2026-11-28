@@ -201,7 +201,7 @@
                         <StackPanel x:Name="PanelCustomSyncUrl" Margin="0,10,0,0" Visibility="Collapsed">
                             <TextBlock Text="Custom Backend Server URL (Optional):" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,4"/>
                             <TextBox x:Name="TxtInstallSyncUrl" Background="#141518" Foreground="White" CaretBrush="White" BorderBrush="{StaticResource BorderLightBrush}" Padding="8,6" FontSize="12"/>
-                            <TextBlock Text="Example: http://your-server-ip:8080 or https://stats.yourdomain.com" FontSize="10.5" Foreground="#686f7a" Margin="0,4,0,0"/>
+                            <TextBlock Text="Example: http://your-server-ip:8033 or https://stats.yourdomain.com" FontSize="10.5" Foreground="#686f7a" Margin="0,4,0,0"/>
                         </StackPanel>
                     </StackPanel>
                 </Border>
