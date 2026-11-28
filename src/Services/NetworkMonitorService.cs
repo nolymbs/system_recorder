@@ -65,9 +65,14 @@ namespace MouseAndKeyCounter.Services
         private const uint NO_ERROR = 0;
         private const uint ERROR_INSUFFICIENT_BUFFER = 122;
 
-        private long _lastTotalRx = -1;
-        private long _lastTotalTx = -1;
-        private DateTime _lastCheckTime = DateTime.UtcNow;
+        private readonly object _statsLock = new object();
+        private readonly Dictionary<string, long> _lastRxByNic = new Dictionary<string, long>();
+        private readonly Dictionary<string, long> _lastTxByNic = new Dictionary<string, long>();
+        private long _lastSampleTimestamp = 0;
+
+        // Cache active internet interface IDs briefly (5s) so 1s speed polling reads fast counters
+        private readonly HashSet<string> _cachedInternetNicIds = new HashSet<string>();
+        private long _lastNicDiscoveryTimestamp = 0;
 
         public double CurrentDownloadSpeed { get; private set; } // Bytes/sec
         public double CurrentUploadSpeed { get; private set; }   // Bytes/sec
@@ -75,99 +80,166 @@ namespace MouseAndKeyCounter.Services
         private readonly Dictionary<int, string> _pidNameCache = new Dictionary<int, string>();
         private DateTime _lastCacheCleanup = DateTime.UtcNow;
 
-        public NetworkDelta UpdateNetworkStats()
+        public NetworkMonitorService()
         {
-            long currentRx = 0;
-            long currentTx = 0;
-
             try
             {
-                NetworkInterface[] interfaces = NetworkInterface.GetAllNetworkInterfaces();
-                List<NetworkInterface> internetInterfaces = new List<NetworkInterface>();
-
-                // First pass: Only genuine Internet-connected physical adapters with active Default Gateway
-                foreach (NetworkInterface ni in interfaces)
-                {
-                    if (IsInternetInterface(ni, true))
-                    {
-                        internetInterfaces.Add(ni);
-                    }
-                }
-
-                // Fallback: If no gateway found (e.g. some VPN or direct modem setups), allow any physical Up adapter
-                if (internetInterfaces.Count == 0)
-                {
-                    foreach (NetworkInterface ni in interfaces)
-                    {
-                        if (IsInternetInterface(ni, false))
-                        {
-                            internetInterfaces.Add(ni);
-                        }
-                    }
-                }
-
-                foreach (NetworkInterface ni in internetInterfaces)
-                {
-                    try
-                    {
-                        IPInterfaceStatistics stats = ni.GetIPStatistics();
-                        if (stats != null)
-                        {
-                            currentRx += stats.BytesReceived;
-                            currentTx += stats.BytesSent;
-                        }
-                    }
-                    catch
-                    {
-                        try
-                        {
-                            IPv4InterfaceStatistics stats4 = ni.GetIPv4Statistics();
-                            if (stats4 != null)
-                            {
-                                currentRx += stats4.BytesReceived;
-                                currentTx += stats4.BytesSent;
-                            }
-                        }
-                        catch { }
-                    }
-                }
+                NetworkChange.NetworkAvailabilityChanged += delegate { InvalidateNicCache(); };
+                NetworkChange.NetworkAddressChanged += delegate { InvalidateNicCache(); };
             }
             catch { }
+        }
 
-            DateTime now = DateTime.UtcNow;
-            double seconds = (now - _lastCheckTime).TotalSeconds;
-            if (seconds <= 0.05) seconds = 0.05;
-
-            long deltaRx = 0;
-            long deltaTx = 0;
-
-            if (_lastTotalRx != -1 && _lastTotalTx != -1)
+        public void InvalidateNicCache()
+        {
+            lock (_statsLock)
             {
-                // Momentary interface drop / reconnect guard: keep baseline intact and report 0
-                if (currentRx == 0 && currentTx == 0 && _lastTotalRx > 0)
+                _lastNicDiscoveryTimestamp = 0;
+                _cachedInternetNicIds.Clear();
+            }
+        }
+
+        public NetworkDelta UpdateNetworkStats()
+        {
+            lock (_statsLock)
+            {
+                long totalDeltaRx = 0;
+                long totalDeltaTx = 0;
+                bool anyTrackedBefore = false;
+
+                try
+                {
+                    NetworkInterface[] interfaces = NetworkInterface.GetAllNetworkInterfaces();
+                    long nowTs = Stopwatch.GetTimestamp();
+                    bool needDiscovery = _cachedInternetNicIds.Count == 0 ||
+                                         _lastNicDiscoveryTimestamp == 0 ||
+                                         ((double)(nowTs - _lastNicDiscoveryTimestamp) / Stopwatch.Frequency) >= 5.0;
+
+                    if (needDiscovery)
+                    {
+                        _cachedInternetNicIds.Clear();
+
+                        // Pass 1: Genuine Internet adapters with active Default Gateway
+                        foreach (NetworkInterface ni in interfaces)
+                        {
+                            if (IsInternetInterface(ni, true))
+                            {
+                                _cachedInternetNicIds.Add(ni.Id);
+                            }
+                        }
+
+                        // Pass 2: Any physical/tether/PPP/WWAN adapter that is Up (e.g. VPN/dongle without gateway entry)
+                        if (_cachedInternetNicIds.Count == 0)
+                        {
+                            foreach (NetworkInterface ni in interfaces)
+                            {
+                                if (IsInternetInterface(ni, false))
+                                {
+                                    _cachedInternetNicIds.Add(ni.Id);
+                                }
+                            }
+                        }
+
+                        // Pass 3: Fallback for custom VPN tunnels (e.g. WireGuard/WARP) carrying traffic when physical adapter has no gateway
+                        if (_cachedInternetNicIds.Count == 0)
+                        {
+                            foreach (NetworkInterface ni in interfaces)
+                            {
+                                if (IsFallbackActiveAdapter(ni))
+                                {
+                                    _cachedInternetNicIds.Add(ni.Id);
+                                }
+                            }
+                        }
+
+                        _lastNicDiscoveryTimestamp = nowTs;
+                    }
+
+                    foreach (NetworkInterface ni in interfaces)
+                    {
+                        if (!_cachedInternetNicIds.Contains(ni.Id)) continue;
+                        if (ni.OperationalStatus != OperationalStatus.Up) continue;
+
+                        long rx = 0;
+                        long tx = 0;
+                        bool gotStats = false;
+                        try
+                        {
+                            IPInterfaceStatistics stats = ni.GetIPStatistics();
+                            if (stats != null)
+                            {
+                                rx = stats.BytesReceived;
+                                tx = stats.BytesSent;
+                                gotStats = true;
+                            }
+                        }
+                        catch
+                        {
+                            try
+                            {
+                                IPv4InterfaceStatistics stats4 = ni.GetIPv4Statistics();
+                                if (stats4 != null)
+                                {
+                                    rx = stats4.BytesReceived;
+                                    tx = stats4.BytesSent;
+                                    gotStats = true;
+                                }
+                            }
+                            catch { }
+                        }
+
+                        if (!gotStats) continue;
+
+                        long prevRx;
+                        long prevTx;
+                        if (_lastRxByNic.TryGetValue(ni.Id, out prevRx) && _lastTxByNic.TryGetValue(ni.Id, out prevTx))
+                        {
+                            anyTrackedBefore = true;
+                            if (rx >= prevRx) totalDeltaRx += (rx - prevRx);
+                            if (tx >= prevTx) totalDeltaTx += (tx - prevTx);
+                        }
+
+                        _lastRxByNic[ni.Id] = rx;
+                        _lastTxByNic[ni.Id] = tx;
+                    }
+                }
+                catch { }
+
+                long currentTimestamp = Stopwatch.GetTimestamp();
+                double seconds = (_lastSampleTimestamp > 0)
+                    ? (double)(currentTimestamp - _lastSampleTimestamp) / Stopwatch.Frequency
+                    : 1.0;
+                if (seconds <= 0.05) seconds = 0.05;
+                _lastSampleTimestamp = currentTimestamp;
+
+                if (anyTrackedBefore)
+                {
+                    CurrentDownloadSpeed = totalDeltaRx / seconds;
+                    CurrentUploadSpeed = totalDeltaTx / seconds;
+                }
+                else
                 {
                     CurrentDownloadSpeed = 0;
                     CurrentUploadSpeed = 0;
-                    return new NetworkDelta(0, 0);
                 }
 
-                if (currentRx >= _lastTotalRx) deltaRx = currentRx - _lastTotalRx;
-                if (currentTx >= _lastTotalTx) deltaTx = currentTx - _lastTotalTx;
-
-                CurrentDownloadSpeed = deltaRx / seconds;
-                CurrentUploadSpeed = deltaTx / seconds;
+                return new NetworkDelta(anyTrackedBefore ? totalDeltaRx : 0, anyTrackedBefore ? totalDeltaTx : 0);
             }
-            else
-            {
-                CurrentDownloadSpeed = 0;
-                CurrentUploadSpeed = 0;
-            }
+        }
 
-            _lastTotalRx = currentRx;
-            _lastTotalTx = currentTx;
-            _lastCheckTime = now;
+        private static bool IsVirtualOrFilteredAdapter(NetworkInterface ni)
+        {
+            string desc = (ni.Description ?? "").ToLowerInvariant();
+            string name = (ni.Name ?? "").ToLowerInvariant();
 
-            return new NetworkDelta(deltaRx, deltaTx);
+            return desc.Contains("virtual") || desc.Contains("vmware") || desc.Contains("hyper-v") ||
+                   desc.Contains("wsl") || desc.Contains("npcap") ||
+                   desc.Contains("bluetooth") || desc.Contains("pseudo") || desc.Contains("docker") ||
+                   desc.Contains("loopback") || desc.Contains("pnp") || desc.Contains("tailscale") ||
+                   desc.Contains("zerotier") ||
+                   name.Contains("vethernet") || name.Contains("wsl") || name.Contains("bluetooth") ||
+                   name.Contains("vmnet") || name.Contains("virtual") || name.Contains("loopback") ||
+                   name.Contains("tailscale") || name.Contains("zerotier");
         }
 
         private static bool IsInternetInterface(NetworkInterface ni, bool requireGateway)
@@ -176,26 +248,18 @@ namespace MouseAndKeyCounter.Services
             if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
                 ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) return false;
 
-            string desc = (ni.Description ?? "").ToLowerInvariant();
-            string name = (ni.Name ?? "").ToLowerInvariant();
-
-            // Filter virtual / VM / container / local loopback adapters
-            if (desc.Contains("virtual") || desc.Contains("vmware") || desc.Contains("hyper-v") ||
-                desc.Contains("wsl") || desc.Contains("tap") || desc.Contains("npcap") ||
-                desc.Contains("bluetooth") || desc.Contains("pseudo") || desc.Contains("docker") ||
-                desc.Contains("loopback") || desc.Contains("pnp") || desc.Contains("tailscale") ||
-                desc.Contains("zerotier") ||
-                name.Contains("vethernet") || name.Contains("wsl") || name.Contains("bluetooth") ||
-                name.Contains("vmnet") || name.Contains("virtual") || name.Contains("loopback") ||
-                name.Contains("tailscale") || name.Contains("zerotier"))
-            {
-                return false;
-            }
+            if (IsVirtualOrFilteredAdapter(ni)) return false;
 
             if (!requireGateway)
             {
                 return ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet ||
-                       ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211;
+                       ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ||
+                       ni.NetworkInterfaceType == NetworkInterfaceType.GigabitEthernet ||
+                       ni.NetworkInterfaceType == NetworkInterfaceType.FastEthernetT ||
+                       ni.NetworkInterfaceType == NetworkInterfaceType.Ppp ||
+                       ni.NetworkInterfaceType == NetworkInterfaceType.Wwanpp ||
+                       ni.NetworkInterfaceType == NetworkInterfaceType.Wwanpp2 ||
+                       ni.NetworkInterfaceType == NetworkInterfaceType.Unknown;
             }
 
             try
@@ -218,6 +282,23 @@ namespace MouseAndKeyCounter.Services
             catch { }
 
             return false;
+        }
+
+        private static bool IsFallbackActiveAdapter(NetworkInterface ni)
+        {
+            if (ni.OperationalStatus != OperationalStatus.Up) return false;
+            if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) return false;
+            if (IsVirtualOrFilteredAdapter(ni)) return false;
+
+            try
+            {
+                IPInterfaceStatistics stats = ni.GetIPStatistics();
+                return stats != null && (stats.BytesReceived > 0 || stats.BytesSent > 0);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         /// <summary>

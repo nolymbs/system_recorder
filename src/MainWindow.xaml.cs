@@ -42,7 +42,10 @@ namespace MouseAndKeyCounter
         private string _pendingResetType = null;
         private readonly bool _startMinimized;
         private readonly Random _syncRng = new Random();
-        private int _isSamplingBg = 0;
+        private int _isFastSamplingBg = 0;
+        private int _isProcSamplingBg = 0;
+        private long _pendingProcRx = 0;
+        private long _pendingProcTx = 0;
         private int _uiSlowRefreshCounter = 0;
         private string _lastActiveProc = "Desktop / Idle";
         private double _lastCpuPercent = 0;
@@ -331,15 +334,13 @@ namespace MouseAndKeyCounter
 
                 _isDirty = true;
 
-                // 2. Run foreground process lookup, network enumeration, and CPU/RAM sampling off the UI thread
-                // so WPF rendering and input never stall waiting on Windows APIs.
-                if (!_isExplicitExit && System.Threading.Interlocked.CompareExchange(ref _isSamplingBg, 1, 0) == 0)
+                // 2. Fast Overlay Telemetry Track (<1ms: NIC counters + CPU/RAM)
+                // Completely independent from slow process/socket lookups so taskbar speed NEVER freezes.
+                if (!_isExplicitExit && System.Threading.Interlocked.CompareExchange(ref _isFastSamplingBg, 1, 0) == 0)
                 {
                     System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state)
                     {
-                        string activeApp = null;
                         NetworkDelta netDelta = null;
-                        Dictionary<string, ProcessNetUsage> procDeltas = null;
                         double upSpeed = 0;
                         double downSpeed = 0;
                         double cpu = 0;
@@ -347,18 +348,9 @@ namespace MouseAndKeyCounter
 
                         try
                         {
-                            try { activeApp = _activeWindowService.CheckActiveProgram(); } catch { }
-
                             try
                             {
                                 netDelta = _networkService.UpdateNetworkStats();
-                                if (netDelta != null && (netDelta.DeltaRx > 0 || netDelta.DeltaTx > 0))
-                                {
-                                    string procHint = !string.IsNullOrEmpty(activeApp)
-                                        ? activeApp
-                                        : (_activeWindowService != null ? _activeWindowService.CurrentActiveProgram : null);
-                                    procDeltas = _networkService.SampleProcessInternetUsage(netDelta.DeltaRx, netDelta.DeltaTx, procHint);
-                                }
                                 upSpeed = _networkService.CurrentUploadSpeed;
                                 downSpeed = _networkService.CurrentDownloadSpeed;
                             }
@@ -374,7 +366,54 @@ namespace MouseAndKeyCounter
                         }
                         finally
                         {
-                            System.Threading.Interlocked.Exchange(ref _isSamplingBg, 0);
+                            System.Threading.Interlocked.Exchange(ref _isFastSamplingBg, 0);
+                        }
+
+                        if (!_isExplicitExit)
+                        {
+                            try
+                            {
+                                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal, new Action(delegate()
+                                {
+                                    ApplyFastSample(netDelta, upSpeed, downSpeed, cpu, ram);
+                                }));
+                            }
+                            catch { }
+                        }
+                    });
+                }
+
+                // 3. Process & Socket Attribution Track (independent from overlay speed/CPU/RAM updates)
+                if (!_isExplicitExit && System.Threading.Interlocked.CompareExchange(ref _isProcSamplingBg, 1, 0) == 0)
+                {
+                    long rxBatch = _pendingProcRx;
+                    long txBatch = _pendingProcTx;
+                    _pendingProcRx = 0;
+                    _pendingProcTx = 0;
+                    string procHintSnapshot = _lastActiveProc;
+
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state)
+                    {
+                        string activeApp = null;
+                        Dictionary<string, ProcessNetUsage> procDeltas = null;
+
+                        try
+                        {
+                            try { activeApp = _activeWindowService.CheckActiveProgram(); } catch { }
+
+                            if (rxBatch > 0 || txBatch > 0)
+                            {
+                                try
+                                {
+                                    string procHint = !string.IsNullOrEmpty(activeApp) ? activeApp : procHintSnapshot;
+                                    procDeltas = _networkService.SampleProcessInternetUsage(rxBatch, txBatch, procHint);
+                                }
+                                catch { }
+                            }
+                        }
+                        finally
+                        {
+                            System.Threading.Interlocked.Exchange(ref _isProcSamplingBg, 0);
                         }
 
                         if (!_isExplicitExit)
@@ -383,7 +422,7 @@ namespace MouseAndKeyCounter
                             {
                                 Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(delegate()
                                 {
-                                    ApplyBackgroundSample(activeApp, netDelta, procDeltas, upSpeed, downSpeed, cpu, ram);
+                                    ApplyProcessSample(activeApp, procDeltas);
                                 }));
                             }
                             catch { }
@@ -394,14 +433,7 @@ namespace MouseAndKeyCounter
             catch { }
         }
 
-        private void ApplyBackgroundSample(
-            string activeApp,
-            NetworkDelta netDelta,
-            Dictionary<string, ProcessNetUsage> procDeltas,
-            double upSpeed,
-            double downSpeed,
-            double cpu,
-            double ram)
+        private void ApplyFastSample(NetworkDelta netDelta, double upSpeed, double downSpeed, double cpu, double ram)
         {
             if (_isExplicitExit || _stats == null) return;
 
@@ -409,53 +441,15 @@ namespace MouseAndKeyCounter
             {
                 DayStat today = _stats.GetOrCreateToday();
 
-                if (!string.IsNullOrEmpty(activeApp))
-                {
-                    _lastActiveProc = activeApp;
-                    if (!today.AppDurations.ContainsKey(activeApp)) today.AppDurations[activeApp] = 0;
-                    today.AppDurations[activeApp] += 1;
-
-                    if (!_stats.AllTimeAppDurations.ContainsKey(activeApp)) _stats.AllTimeAppDurations[activeApp] = 0;
-                    _stats.AllTimeAppDurations[activeApp] += 1;
-                }
-
                 if (netDelta != null && (netDelta.DeltaRx > 0 || netDelta.DeltaTx > 0))
                 {
-                    long deltaRx = netDelta.DeltaRx;
-                    long deltaTx = netDelta.DeltaTx;
+                    today.DownloadBytes += netDelta.DeltaRx;
+                    today.UploadBytes += netDelta.DeltaTx;
+                    _stats.AllTimeDownloadBytes += netDelta.DeltaRx;
+                    _stats.AllTimeUploadBytes += netDelta.DeltaTx;
 
-                    today.DownloadBytes += deltaRx;
-                    today.UploadBytes += deltaTx;
-                    _stats.AllTimeDownloadBytes += deltaRx;
-                    _stats.AllTimeUploadBytes += deltaTx;
-
-                    if (procDeltas != null)
-                    {
-                        foreach (KeyValuePair<string, ProcessNetUsage> kvp in procDeltas)
-                        {
-                            string pName = kvp.Key;
-                            long r = kvp.Value.ReadBytes;
-                            long w = kvp.Value.WriteBytes;
-
-                            if (r > 0)
-                            {
-                                if (!today.AppDownloads.ContainsKey(pName)) today.AppDownloads[pName] = 0;
-                                today.AppDownloads[pName] += r;
-
-                                if (!_stats.AllTimeAppDownloads.ContainsKey(pName)) _stats.AllTimeAppDownloads[pName] = 0;
-                                _stats.AllTimeAppDownloads[pName] += r;
-                            }
-
-                            if (w > 0)
-                            {
-                                if (!today.AppUploads.ContainsKey(pName)) today.AppUploads[pName] = 0;
-                                today.AppUploads[pName] += w;
-
-                                if (!_stats.AllTimeAppUploads.ContainsKey(pName)) _stats.AllTimeAppUploads[pName] = 0;
-                                _stats.AllTimeAppUploads[pName] += w;
-                            }
-                        }
-                    }
+                    _pendingProcRx += netDelta.DeltaRx;
+                    _pendingProcTx += netDelta.DeltaTx;
                 }
 
                 _lastCpuPercent = cpu;
@@ -484,6 +478,57 @@ namespace MouseAndKeyCounter
                         if (ViewNetworkData != null && ViewNetworkData.Visibility == Visibility.Visible) RefreshNetworkBoxes();
                     }
                 }
+            }
+            catch { }
+        }
+
+        private void ApplyProcessSample(string activeApp, Dictionary<string, ProcessNetUsage> procDeltas)
+        {
+            if (_isExplicitExit || _stats == null) return;
+
+            try
+            {
+                DayStat today = _stats.GetOrCreateToday();
+
+                if (!string.IsNullOrEmpty(activeApp))
+                {
+                    _lastActiveProc = activeApp;
+                    if (!today.AppDurations.ContainsKey(activeApp)) today.AppDurations[activeApp] = 0;
+                    today.AppDurations[activeApp] += 1;
+
+                    if (!_stats.AllTimeAppDurations.ContainsKey(activeApp)) _stats.AllTimeAppDurations[activeApp] = 0;
+                    _stats.AllTimeAppDurations[activeApp] += 1;
+                }
+
+                if (procDeltas != null)
+                {
+                    foreach (KeyValuePair<string, ProcessNetUsage> kvp in procDeltas)
+                    {
+                        string pName = kvp.Key;
+                        long r = kvp.Value.ReadBytes;
+                        long w = kvp.Value.WriteBytes;
+
+                        if (r > 0)
+                        {
+                            if (!today.AppDownloads.ContainsKey(pName)) today.AppDownloads[pName] = 0;
+                            today.AppDownloads[pName] += r;
+
+                            if (!_stats.AllTimeAppDownloads.ContainsKey(pName)) _stats.AllTimeAppDownloads[pName] = 0;
+                            _stats.AllTimeAppDownloads[pName] += r;
+                        }
+
+                        if (w > 0)
+                        {
+                            if (!today.AppUploads.ContainsKey(pName)) today.AppUploads[pName] = 0;
+                            today.AppUploads[pName] += w;
+
+                            if (!_stats.AllTimeAppUploads.ContainsKey(pName)) _stats.AllTimeAppUploads[pName] = 0;
+                            _stats.AllTimeAppUploads[pName] += w;
+                        }
+                    }
+                }
+
+                _isDirty = true;
             }
             catch { }
         }
