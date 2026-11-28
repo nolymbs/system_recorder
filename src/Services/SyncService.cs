@@ -11,12 +11,22 @@ namespace MouseAndKeyCounter.Services
 {
     public class SyncService
     {
+        public const int MinSyncIntervalSeconds = 3600; // 60 minutes
+        public const int MaxSyncIntervalSeconds = 7200; // 120 minutes
+
         private readonly object _stateLock = new object();
         private bool _isSyncing = false;
         private DateTime _lastSyncAttemptUtc = DateTime.MinValue;
 
         public string LastSyncStatus { get; private set; }
         public DateTime? LastSuccessSyncLocal { get; private set; }
+
+        public static TimeSpan GetRandomSyncInterval(Random rng)
+        {
+            if (rng == null) rng = new Random();
+            int seconds = MinSyncIntervalSeconds + rng.Next(0, MaxSyncIntervalSeconds - MinSyncIntervalSeconds + 1);
+            return TimeSpan.FromSeconds(seconds);
+        }
 
         static SyncService()
         {

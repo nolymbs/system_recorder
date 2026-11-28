@@ -239,25 +239,29 @@ namespace MouseAndKeyCounter
             {
                 if (PnlCpu != null && PnlCpu.Visibility == Visibility.Visible && TxtCpu != null)
                 {
-                    TxtCpu.Text = string.Format("{0:F0}%", cpu);
+                    string cpuText = string.Format("{0:F0}%", cpu);
+                    if (TxtCpu.Text != cpuText) TxtCpu.Text = cpuText;
                 }
                 if (PnlRam != null && PnlRam.Visibility == Visibility.Visible && TxtRam != null)
                 {
-                    TxtRam.Text = string.Format("{0:F0}%", ram);
+                    string ramText = string.Format("{0:F0}%", ram);
+                    if (TxtRam.Text != ramText) TxtRam.Text = ramText;
                 }
                 if (PnlUpload != null && PnlUpload.Visibility == Visibility.Visible && TxtUpload != null)
                 {
-                    TxtUpload.Text = NetworkMonitorService.FormatSpeed(upSpeed);
+                    string upText = NetworkMonitorService.FormatSpeed(upSpeed);
+                    if (TxtUpload.Text != upText) TxtUpload.Text = upText;
                 }
                 if (PnlDownload != null && PnlDownload.Visibility == Visibility.Visible && TxtDownload != null)
                 {
-                    TxtDownload.Text = NetworkMonitorService.FormatSpeed(downSpeed);
+                    string downText = NetworkMonitorService.FormatSpeed(downSpeed);
+                    if (TxtDownload.Text != downText) TxtDownload.Text = downText;
                 }
 
                 if (_config != null && _config.IsPinnedToTaskbar)
                 {
                     _dockCounter++;
-                    if (_dockCounter % 2 == 0) // Re-dock alignment every 2 seconds
+                    if (_dockCounter % 10 == 0) // Re-verify alignment every 10 seconds instead of every 2s
                     {
                         DockToTaskbar();
                     }
@@ -444,8 +448,26 @@ namespace MouseAndKeyCounter
 
                         if (myHwnd != IntPtr.Zero)
                         {
-                            // Keep topmost without stealing focus or activating
-                            SetWindowPos(myHwnd, HWND_TOPMOST, targetLeft, targetTop, (int)targetW, (int)targetH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                            RECT myRect;
+                            bool needsMoveOrResize = true;
+                            if (GetWindowRect(myHwnd, out myRect))
+                            {
+                                int curW = myRect.Right - myRect.Left;
+                                int curH = myRect.Bottom - myRect.Top;
+                                needsMoveOrResize =
+                                    Math.Abs(myRect.Left - targetLeft) > 1 ||
+                                    Math.Abs(myRect.Top - targetTop) > 1 ||
+                                    Math.Abs(curW - (int)targetW) > 1 ||
+                                    Math.Abs(curH - (int)targetH) > 1;
+                            }
+
+                            if (needsMoveOrResize)
+                            {
+                                // Keep topmost without forcing SWP_SHOWWINDOW repeatedly if already visible
+                                uint flags = SWP_NOACTIVATE;
+                                if (Visibility != Visibility.Visible) flags |= SWP_SHOWWINDOW;
+                                SetWindowPos(myHwnd, HWND_TOPMOST, targetLeft, targetTop, (int)targetW, (int)targetH, flags);
+                            }
                         }
 
                         if (Math.Abs(Left - targetLeft) > 1) Left = targetLeft;

@@ -123,11 +123,13 @@ namespace MouseAndKeyCounter.Models
 
         public bool SyncEnabled { get; set; }
         public string CustomServerUrl { get; set; }
+        public string LastSyncUtc { get; set; }
 
         public ServerSyncConfig()
         {
             SyncEnabled = true;
             CustomServerUrl = "";
+            LastSyncUtc = "";
         }
     }
 

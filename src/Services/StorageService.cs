@@ -238,6 +238,38 @@ namespace MouseAndKeyCounter.Services
             }
         }
 
+        public string SerializeData(StatsData data)
+        {
+            if (data == null) return null;
+            lock (_lock)
+            {
+                return _serializer.Serialize(data);
+            }
+        }
+
+        public void WriteJsonSnapshot(string json)
+        {
+            if (string.IsNullOrEmpty(json)) return;
+
+            lock (_lock)
+            {
+                try
+                {
+                    string tempPath = _storageFilePath + ".tmp";
+                    File.WriteAllText(tempPath, json);
+                    if (File.Exists(_storageFilePath))
+                    {
+                        File.Delete(_storageFilePath);
+                    }
+                    File.Move(tempPath, _storageFilePath);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine("StorageService.WriteJsonSnapshot error: " + ex.Message);
+                }
+            }
+        }
+
         public void Save(StatsData data)
         {
             if (data == null) return;
@@ -247,13 +279,7 @@ namespace MouseAndKeyCounter.Services
                 try
                 {
                     string json = _serializer.Serialize(data);
-                    string tempPath = _storageFilePath + ".tmp";
-                    File.WriteAllText(tempPath, json);
-                    if (File.Exists(_storageFilePath))
-                    {
-                        File.Delete(_storageFilePath);
-                    }
-                    File.Move(tempPath, _storageFilePath);
+                    WriteJsonSnapshot(json);
                 }
                 catch (Exception ex)
                 {

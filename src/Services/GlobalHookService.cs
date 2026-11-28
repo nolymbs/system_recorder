@@ -62,6 +62,20 @@ namespace MouseAndKeyCounter.Services
             public IntPtr dwExtraInfo;
         }
 
+        private const int WM_QUIT = 0x0012;
+        private const uint PM_NOREMOVE = 0x0000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MSG
+        {
+            public IntPtr hwnd;
+            public uint message;
+            public IntPtr wParam;
+            public IntPtr lParam;
+            public uint time;
+            public POINT pt;
+        }
+
         private delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
@@ -74,14 +88,40 @@ namespace MouseAndKeyCounter.Services
         [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
 
+        [DllImport("user32.dll")]
+        private static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PeekMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax, uint wRemoveMsg);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool TranslateMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr DispatchMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PostThreadMessage(uint idThread, uint Msg, IntPtr wParam, IntPtr lParam);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern IntPtr GetModuleHandle(string lpModuleName);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
 
         private IntPtr _keyboardHookHandle = IntPtr.Zero;
         private IntPtr _mouseHookHandle = IntPtr.Zero;
 
         private HookProc _keyboardDelegate;
         private HookProc _mouseDelegate;
+
+        private readonly object _lifecycleLock = new object();
+        private Thread _hookThread;
+        private uint _hookThreadId = 0;
+        private volatile bool _isRunning = false;
 
         public event Action KeyPressed;
         public event Action MouseClicked;
@@ -93,17 +133,47 @@ namespace MouseAndKeyCounter.Services
 
         private int _lastMouseX = -1;
         private int _lastMouseY = -1;
-        private double _pendingDistancePixels = 0;
-        private readonly object _distLock = new object();
+        private long _pendingDistanceMilliPixels = 0;
 
         // 1 pixel at standard 96 DPI = 0.0254 / 96 meters = 0.000264583 meters
         private const double MetersPerPixel = 0.000264583;
 
         public void Start()
         {
-            if (_keyboardHookHandle == IntPtr.Zero)
+            lock (_lifecycleLock)
             {
-                _keyboardDelegate = KeyboardHookCallback;
+                if (_isRunning) return;
+                _isRunning = true;
+
+                // Low-level hooks MUST run on a dedicated high-priority Win32 message-pump thread;
+                // installing them on the WPF UI thread causes Windows to freeze the mouse cursor
+                // whenever the UI thread performs layout, disk I/O, or network enumeration.
+                using (ManualResetEvent ready = new ManualResetEvent(false))
+                {
+                    _hookThread = new Thread(delegate()
+                    {
+                        RunHookMessageLoop(ready);
+                    });
+                    _hookThread.Name = "SystemRecorder.LowLevelHookThread";
+                    _hookThread.IsBackground = true;
+                    _hookThread.Priority = ThreadPriority.Highest;
+                    _hookThread.Start();
+                    ready.WaitOne(2000);
+                }
+            }
+        }
+
+        private void RunHookMessageLoop(ManualResetEvent ready)
+        {
+            try
+            {
+                _hookThreadId = GetCurrentThreadId();
+
+                // Force creation of this thread's Win32 message queue before signaling ready
+                // so PostThreadMessage(WM_QUIT) from Stop() can never race ahead of queue init.
+                MSG initMsg;
+                PeekMessage(out initMsg, IntPtr.Zero, 0, 0, PM_NOREMOVE);
+
                 IntPtr moduleHandle = IntPtr.Zero;
                 try
                 {
@@ -115,47 +185,73 @@ namespace MouseAndKeyCounter.Services
                 }
                 catch { }
 
+                _keyboardDelegate = KeyboardHookCallback;
                 _keyboardHookHandle = SetWindowsHookEx(WH_KEYBOARD_LL, _keyboardDelegate, moduleHandle, 0);
                 if (_keyboardHookHandle == IntPtr.Zero)
                 {
                     _keyboardHookHandle = SetWindowsHookEx(WH_KEYBOARD_LL, _keyboardDelegate, IntPtr.Zero, 0);
                 }
-            }
 
-            if (_mouseHookHandle == IntPtr.Zero)
-            {
                 _mouseDelegate = MouseHookCallback;
-                IntPtr moduleHandle = IntPtr.Zero;
-                try
-                {
-                    using (Process curProcess = Process.GetCurrentProcess())
-                    using (ProcessModule curModule = curProcess.MainModule)
-                    {
-                        moduleHandle = GetModuleHandle(curModule.ModuleName);
-                    }
-                }
-                catch { }
-
                 _mouseHookHandle = SetWindowsHookEx(WH_MOUSE_LL, _mouseDelegate, moduleHandle, 0);
                 if (_mouseHookHandle == IntPtr.Zero)
                 {
                     _mouseHookHandle = SetWindowsHookEx(WH_MOUSE_LL, _mouseDelegate, IntPtr.Zero, 0);
                 }
             }
+            finally
+            {
+                try { ready.Set(); } catch { }
+            }
+
+            try
+            {
+                MSG msg;
+                while (_isRunning && GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+                {
+                    TranslateMessage(ref msg);
+                    DispatchMessage(ref msg);
+                }
+            }
+            catch { }
+            finally
+            {
+                if (_keyboardHookHandle != IntPtr.Zero)
+                {
+                    UnhookWindowsHookEx(_keyboardHookHandle);
+                    _keyboardHookHandle = IntPtr.Zero;
+                }
+
+                if (_mouseHookHandle != IntPtr.Zero)
+                {
+                    UnhookWindowsHookEx(_mouseHookHandle);
+                    _mouseHookHandle = IntPtr.Zero;
+                }
+
+                _hookThreadId = 0;
+            }
         }
 
         public void Stop()
         {
-            if (_keyboardHookHandle != IntPtr.Zero)
+            Thread threadToJoin = null;
+            lock (_lifecycleLock)
             {
-                UnhookWindowsHookEx(_keyboardHookHandle);
-                _keyboardHookHandle = IntPtr.Zero;
+                if (!_isRunning && _hookThread == null) return;
+                _isRunning = false;
+
+                uint tid = _hookThreadId;
+                if (tid != 0)
+                {
+                    PostThreadMessage(tid, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+                }
+                threadToJoin = _hookThread;
+                _hookThread = null;
             }
 
-            if (_mouseHookHandle != IntPtr.Zero)
+            if (threadToJoin != null && threadToJoin.IsAlive && Thread.CurrentThread != threadToJoin)
             {
-                UnhookWindowsHookEx(_mouseHookHandle);
-                _mouseHookHandle = IntPtr.Zero;
+                threadToJoin.Join(1000);
             }
         }
 
@@ -166,13 +262,8 @@ namespace MouseAndKeyCounter.Services
             long cLeft = Interlocked.Exchange(ref _pendingClicksLeft, 0);
             long cRight = Interlocked.Exchange(ref _pendingClicksRight, 0);
 
-            double distPixels = 0;
-            lock (_distLock)
-            {
-                distPixels = _pendingDistancePixels;
-                _pendingDistancePixels = 0;
-            }
-            double distMeters = distPixels * MetersPerPixel;
+            long milliPixels = Interlocked.Exchange(ref _pendingDistanceMilliPixels, 0);
+            double distMeters = (milliPixels / 1000.0) * MetersPerPixel;
 
             return new PendingCounts(kAlpha, kOther, cLeft, cRight, distMeters);
         }
@@ -230,9 +321,10 @@ namespace MouseAndKeyCounter.Services
                                 double d = Math.Sqrt(dx * dx + dy * dy);
                                 if (d < 1500) // Ignore monitor switch teleport jumps
                                 {
-                                    lock (_distLock)
+                                    long milliPixels = (long)Math.Round(d * 1000.0);
+                                    if (milliPixels > 0)
                                     {
-                                        _pendingDistancePixels += d;
+                                        Interlocked.Add(ref _pendingDistanceMilliPixels, milliPixels);
                                     }
                                 }
                             }

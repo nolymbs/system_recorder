@@ -41,7 +41,14 @@ namespace MouseAndKeyCounter
         private Forms.NotifyIcon _notifyIcon;
         private string _pendingResetType = null;
         private readonly bool _startMinimized;
-        private int _syncTickCount = 0;
+        private readonly Random _syncRng = new Random();
+        private int _isSamplingBg = 0;
+        private int _uiSlowRefreshCounter = 0;
+        private string _lastActiveProc = "Desktop / Idle";
+        private double _lastCpuPercent = 0;
+        private double _lastRamPercent = 0;
+        private double _lastUpSpeed = 0;
+        private double _lastDownSpeed = 0;
 
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
@@ -204,29 +211,36 @@ namespace MouseAndKeyCounter
             _secondTimer.Tick += SecondTimer_Tick;
             _secondTimer.Start();
 
-            // Auto-save timer (every 10s if dirty)
+            // Auto-save timer (every 10s if dirty) - disk I/O offloaded off UI thread
             _autoSaveTimer = new DispatcherTimer();
             _autoSaveTimer.Interval = TimeSpan.FromSeconds(10);
             _autoSaveTimer.Tick += (s, e) =>
             {
-                if (_isDirty)
+                if (_isDirty && !_isExplicitExit)
                 {
-                    _storageService.Save(_stats);
                     _isDirty = false;
+                    try
+                    {
+                        string snapshotJson = _storageService.SerializeData(_stats);
+                        if (!string.IsNullOrEmpty(snapshotJson))
+                        {
+                            System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state)
+                            {
+                                _storageService.WriteJsonSnapshot((string)state);
+                            }, snapshotJson);
+                        }
+                    }
+                    catch { }
                 }
             };
             _autoSaveTimer.Start();
 
-            // Background server sync timer (fires initial sync ~5s after launch, then every 60s)
+            // Background server sync timer: runs randomly once every 60 to 120 minutes
             _syncTimer = new DispatcherTimer();
-            _syncTimer.Interval = TimeSpan.FromSeconds(5);
+            _syncTimer.Interval = ComputeInitialSyncDelay();
             _syncTimer.Tick += (s, e) =>
             {
-                _syncTickCount++;
-                if (_syncTickCount == 1)
-                {
-                    _syncTimer.Interval = TimeSpan.FromSeconds(60);
-                }
+                _syncTimer.Interval = SyncService.GetRandomSyncInterval(_syncRng);
                 PerformBackgroundSync(null);
             };
             _syncTimer.Start();
@@ -261,13 +275,40 @@ namespace MouseAndKeyCounter
             }
         }
 
+        private TimeSpan ComputeInitialSyncDelay()
+        {
+            try
+            {
+                if (_stats != null && _stats.SyncConfig != null && !string.IsNullOrEmpty(_stats.SyncConfig.LastSyncUtc))
+                {
+                    DateTime lastSync;
+                    if (DateTime.TryParse(
+                        _stats.SyncConfig.LastSyncUtc,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.RoundtripKind,
+                        out lastSync))
+                    {
+                        TimeSpan targetWindow = SyncService.GetRandomSyncInterval(_syncRng);
+                        double elapsedSecs = (DateTime.UtcNow - lastSync.ToUniversalTime()).TotalSeconds;
+                        if (elapsedSecs < 0) elapsedSecs = 0;
+                        double remainingSecs = targetWindow.TotalSeconds - elapsedSecs;
+                        if (remainingSecs < 15) remainingSecs = 15;
+                        return TimeSpan.FromSeconds(remainingSecs);
+                    }
+                }
+            }
+            catch { }
+
+            return TimeSpan.FromSeconds(15);
+        }
+
         private void SecondTimer_Tick(object sender, EventArgs e)
         {
             try
             {
                 DayStat today = _stats.GetOrCreateToday();
 
-                // 1. System Uptime (update both Today and Total Lifetime Uptime)
+                // 1. System Uptime (lightweight integer/GetTickCount64 update)
                 try
                 {
                     long bootTodaySecs = UptimeService.GetCurrentSessionUptimeSecondsToday();
@@ -288,44 +329,113 @@ namespace MouseAndKeyCounter
                 }
                 catch { }
 
-                // 2. Active Window Program Tracking
-                try
+                _isDirty = true;
+
+                // 2. Run foreground process lookup, network enumeration, and CPU/RAM sampling off the UI thread
+                // so WPF rendering and input never stall waiting on Windows APIs.
+                if (!_isExplicitExit && System.Threading.Interlocked.CompareExchange(ref _isSamplingBg, 1, 0) == 0)
                 {
-                    string activeApp = _activeWindowService.CheckActiveProgram();
-                    if (!string.IsNullOrEmpty(activeApp))
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state)
                     {
-                        if (!today.AppDurations.ContainsKey(activeApp)) today.AppDurations[activeApp] = 0;
-                        today.AppDurations[activeApp] += 1;
+                        string activeApp = null;
+                        NetworkDelta netDelta = null;
+                        Dictionary<string, ProcessNetUsage> procDeltas = null;
+                        double upSpeed = 0;
+                        double downSpeed = 0;
+                        double cpu = 0;
+                        double ram = 0;
 
-                        if (!_stats.AllTimeAppDurations.ContainsKey(activeApp)) _stats.AllTimeAppDurations[activeApp] = 0;
-                        _stats.AllTimeAppDurations[activeApp] += 1;
-                    }
+                        try
+                        {
+                            try { activeApp = _activeWindowService.CheckActiveProgram(); } catch { }
+
+                            try
+                            {
+                                netDelta = _networkService.UpdateNetworkStats();
+                                if (netDelta != null && (netDelta.DeltaRx > 0 || netDelta.DeltaTx > 0))
+                                {
+                                    string procHint = !string.IsNullOrEmpty(activeApp)
+                                        ? activeApp
+                                        : (_activeWindowService != null ? _activeWindowService.CurrentActiveProgram : null);
+                                    procDeltas = _networkService.SampleProcessInternetUsage(netDelta.DeltaRx, netDelta.DeltaTx, procHint);
+                                }
+                                upSpeed = _networkService.CurrentUploadSpeed;
+                                downSpeed = _networkService.CurrentDownloadSpeed;
+                            }
+                            catch { }
+
+                            try
+                            {
+                                _metricsService.UpdateMetrics();
+                                cpu = _metricsService.CurrentCpuPercent;
+                                ram = _metricsService.CurrentRamPercent;
+                            }
+                            catch { }
+                        }
+                        finally
+                        {
+                            System.Threading.Interlocked.Exchange(ref _isSamplingBg, 0);
+                        }
+
+                        if (!_isExplicitExit)
+                        {
+                            try
+                            {
+                                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(delegate()
+                                {
+                                    ApplyBackgroundSample(activeApp, netDelta, procDeltas, upSpeed, downSpeed, cpu, ram);
+                                }));
+                            }
+                            catch { }
+                        }
+                    });
                 }
-                catch { }
+            }
+            catch { }
+        }
 
-                // 3. Network Monitoring & Speed Calculation (INTERNET TRAFFIC ONLY · NO DISK I/O)
-                double upSpeed = 0;
-                double downSpeed = 0;
-                try
+        private void ApplyBackgroundSample(
+            string activeApp,
+            NetworkDelta netDelta,
+            Dictionary<string, ProcessNetUsage> procDeltas,
+            double upSpeed,
+            double downSpeed,
+            double cpu,
+            double ram)
+        {
+            if (_isExplicitExit || _stats == null) return;
+
+            try
+            {
+                DayStat today = _stats.GetOrCreateToday();
+
+                if (!string.IsNullOrEmpty(activeApp))
                 {
-                    NetworkDelta netDelta = _networkService.UpdateNetworkStats();
+                    _lastActiveProc = activeApp;
+                    if (!today.AppDurations.ContainsKey(activeApp)) today.AppDurations[activeApp] = 0;
+                    today.AppDurations[activeApp] += 1;
+
+                    if (!_stats.AllTimeAppDurations.ContainsKey(activeApp)) _stats.AllTimeAppDurations[activeApp] = 0;
+                    _stats.AllTimeAppDurations[activeApp] += 1;
+                }
+
+                if (netDelta != null && (netDelta.DeltaRx > 0 || netDelta.DeltaTx > 0))
+                {
                     long deltaRx = netDelta.DeltaRx;
                     long deltaTx = netDelta.DeltaTx;
-                    if (deltaRx > 0 || deltaTx > 0)
-                    {
-                        today.DownloadBytes += deltaRx;
-                        today.UploadBytes += deltaTx;
-                        _stats.AllTimeDownloadBytes += deltaRx;
-                        _stats.AllTimeUploadBytes += deltaTx;
 
-                        // Attribute Internet traffic to active communicating processes (EXCLUDES DISK I/O)
-                        string activeProc = _activeWindowService != null ? _activeWindowService.CurrentActiveProgram : null;
-                        Dictionary<string, ProcessNetUsage> procDeltas = _networkService.SampleProcessInternetUsage(deltaRx, deltaTx, activeProc);
+                    today.DownloadBytes += deltaRx;
+                    today.UploadBytes += deltaTx;
+                    _stats.AllTimeDownloadBytes += deltaRx;
+                    _stats.AllTimeUploadBytes += deltaTx;
+
+                    if (procDeltas != null)
+                    {
                         foreach (KeyValuePair<string, ProcessNetUsage> kvp in procDeltas)
                         {
                             string pName = kvp.Key;
-                            long r = kvp.Value.ReadBytes;  // Internet download bytes
-                            long w = kvp.Value.WriteBytes; // Internet upload bytes
+                            long r = kvp.Value.ReadBytes;
+                            long w = kvp.Value.WriteBytes;
 
                             if (r > 0)
                             {
@@ -346,44 +456,34 @@ namespace MouseAndKeyCounter
                             }
                         }
                     }
-
-                    upSpeed = _networkService.CurrentUploadSpeed;
-                    downSpeed = _networkService.CurrentDownloadSpeed;
                 }
-                catch { }
 
-                // 4. Hardware System Metrics (CPU% & RAM%)
-                double cpu = 0;
-                double ram = 0;
-                try
+                _lastCpuPercent = cpu;
+                _lastRamPercent = ram;
+                _lastUpSpeed = upSpeed;
+                _lastDownSpeed = downSpeed;
+
+                if (_overlayWindow != null)
                 {
-                    _metricsService.UpdateMetrics();
-                    cpu = _metricsService.CurrentCpuPercent;
-                    ram = _metricsService.CurrentRamPercent;
+                    _overlayWindow.UpdateMetrics(cpu, ram, upSpeed, downSpeed);
                 }
-                catch { }
-
-                // 5. Update Taskbar Overlay
-                try
-                {
-                    if (_overlayWindow != null)
-                    {
-                        _overlayWindow.UpdateMetrics(cpu, ram, upSpeed, downSpeed);
-                    }
-                }
-                catch { }
 
                 _isDirty = true;
 
-                // Update UI widgets
-                try
+                // Only rebuild WPF UI controls when the window is actually visible on screen;
+                // heavy list panels refresh every 5 seconds to keep scrolling/cursor responsive.
+                if (IsVisible && WindowState != WindowState.Minimized)
                 {
                     RefreshLivePanel();
-                    if (IsVisible && ViewMouseKeyboard != null && ViewMouseKeyboard.Visibility == Visibility.Visible) RefreshMkBreakdownsAndLifetime();
-                    if (ViewActivePrograms != null && ViewActivePrograms.Visibility == Visibility.Visible) RefreshActiveProgramsUi();
-                    if (ViewNetworkData != null && ViewNetworkData.Visibility == Visibility.Visible) RefreshNetworkBoxes();
+
+                    _uiSlowRefreshCounter++;
+                    if (_uiSlowRefreshCounter % 5 == 0)
+                    {
+                        if (ViewMouseKeyboard != null && ViewMouseKeyboard.Visibility == Visibility.Visible) RefreshMkBreakdownsAndLifetime();
+                        if (ViewActivePrograms != null && ViewActivePrograms.Visibility == Visibility.Visible) RefreshActiveProgramsUi();
+                        if (ViewNetworkData != null && ViewNetworkData.Visibility == Visibility.Visible) RefreshNetworkBoxes();
+                    }
                 }
-                catch { }
             }
             catch { }
         }
@@ -1533,6 +1633,8 @@ namespace MouseAndKeyCounter
             Activate();
             Focus();
             RefreshUi();
+            if (ViewActivePrograms != null && ViewActivePrograms.Visibility == Visibility.Visible) RefreshActiveProgramsUi();
+            if (ViewNetworkData != null && ViewNetworkData.Visibility == Visibility.Visible) RefreshNetworkBoxes();
         }
 
         private void Header_MouseDown(object sender, MouseButtonEventArgs e)
@@ -1767,12 +1869,24 @@ namespace MouseAndKeyCounter
             try
             {
                 if (_syncService == null || _stats == null) return;
+                if (_stats.SyncConfig == null) _stats.SyncConfig = new ServerSyncConfig();
+
+                _stats.SyncConfig.LastSyncUtc = DateTime.UtcNow.ToString("o");
+                _isDirty = true;
+
+                if (_syncTimer != null)
+                {
+                    _syncTimer.Stop();
+                    _syncTimer.Interval = SyncService.GetRandomSyncInterval(_syncRng);
+                    _syncTimer.Start();
+                }
+
                 var urls = SyncService.ResolveTargetUrls(_stats.SyncConfig);
-                string activeProc = _activeWindowService != null ? _activeWindowService.CurrentActiveProgram : "Desktop / Idle";
-                double cpu = _metricsService != null ? _metricsService.CurrentCpuPercent : 0;
-                double ram = _metricsService != null ? _metricsService.CurrentRamPercent : 0;
-                double up = _networkService != null ? _networkService.CurrentUploadSpeed : 0;
-                double dl = _networkService != null ? _networkService.CurrentDownloadSpeed : 0;
+                string activeProc = !string.IsNullOrEmpty(_lastActiveProc) ? _lastActiveProc : "Desktop / Idle";
+                double cpu = _lastCpuPercent;
+                double ram = _lastRamPercent;
+                double up = _lastUpSpeed;
+                double dl = _lastDownSpeed;
 
                 string payloadJson = SyncService.BuildPayloadJson(_stats, activeProc, cpu, ram, up, dl);
                 _syncService.TriggerBackgroundSync(payloadJson, urls, onCompleted);
