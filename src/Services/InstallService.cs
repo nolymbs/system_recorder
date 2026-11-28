@@ -175,6 +175,11 @@ namespace MouseAndKeyCounter.Services
 
         public static bool PerformInstall(string targetDir, bool createDesktop, bool createStartMenu, bool startWithWindows, out string errorMessage)
         {
+            return PerformInstall(targetDir, createDesktop, createStartMenu, startWithWindows, out errorMessage, null);
+        }
+
+        public static bool PerformInstall(string targetDir, bool createDesktop, bool createStartMenu, bool startWithWindows, out string errorMessage, InstallSeedConfig seed)
+        {
             errorMessage = null;
 
             try
@@ -205,6 +210,18 @@ namespace MouseAndKeyCounter.Services
                     // Kill other instances if running
                     CloseRunningInstances();
                     File.Copy(currentExe, targetExe, true);
+                }
+
+                // Write seed profile next to installed exe so first run inherits installer details even across UAC user switches
+                if (seed != null)
+                {
+                    try
+                    {
+                        string seedPath = Path.Combine(targetDir, "install_profile.json");
+                        var js = new System.Web.Script.Serialization.JavaScriptSerializer();
+                        File.WriteAllText(seedPath, js.Serialize(seed), Encoding.UTF8);
+                    }
+                    catch { }
                 }
 
                 // Also maintain legacy name if needed

@@ -94,6 +94,7 @@ namespace MouseAndKeyCounter
             bool isSetup = false;
             bool startMinimized = false;
             string targetDirArg = null;
+            string seedArg = null;
             bool createDesktopLnk = false;
             bool createStartMenuLnk = false;
             bool startWithWindowsLnk = false;
@@ -135,6 +136,10 @@ namespace MouseAndKeyCounter
                 else if (arg.Equals("--dir", StringComparison.OrdinalIgnoreCase) && i + 1 < e.Args.Length)
                 {
                     targetDirArg = e.Args[++i];
+                }
+                else if (arg.Equals("--seed", StringComparison.OrdinalIgnoreCase) && i + 1 < e.Args.Length)
+                {
+                    seedArg = e.Args[++i];
                 }
                 else if (arg.Equals("--desktop", StringComparison.OrdinalIgnoreCase))
                 {
@@ -190,7 +195,8 @@ namespace MouseAndKeyCounter
                 if (!string.IsNullOrEmpty(targetDirArg))
                 {
                     string err;
-                    bool ok = InstallService.PerformInstall(targetDirArg, createDesktopLnk, createStartMenuLnk, startWithWindowsLnk, out err);
+                    InstallSeedConfig seed = StorageService.DecodeSeedFromBase64(seedArg);
+                    bool ok = InstallService.PerformInstall(targetDirArg, createDesktopLnk, createStartMenuLnk, startWithWindowsLnk, out err, seed);
                     if (ok && launchNowLnk)
                     {
                         string targetExe = Path.Combine(targetDirArg, "SystemRecorder.exe");

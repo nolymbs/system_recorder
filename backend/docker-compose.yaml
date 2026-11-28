@@ -1,0 +1,21 @@
+services:
+  system-recorder-backend:
+    build: .
+    container_name: system-recorder-backend
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - ADMIN_USERNAME=admin
+      - ADMIN_PASSWORD=changeme123
+      - DB_PATH=/app/data/system_recorder.db
+      - CONFIG_PATH=/app/config
+      - PORT=8080
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; r=urllib.request.urlopen('http://localhost:8080/'); assert r.status==200"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

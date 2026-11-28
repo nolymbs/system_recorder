@@ -7,3 +7,7 @@
 .vs/
 .vscode/
 *.log
+backend/data/
+backend/config/
+*.db
+__pycache__/

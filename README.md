@@ -88,11 +88,60 @@ Download directly from the repository:
 
 ---
 
-### 8. 🛡️ Privacy First & Low Overhead
+### 8. 🔒 Encrypted Backups, Privacy First & Dual Server Sync
 - Stores **only aggregated counters and elapsed times** — *never* records keystroke contents, typed passwords, or visited URLs.
+- **Encrypted Export / Import**: Backup archives (`*.srbackup`) are encrypted with AES-256-CBC + HMAC-SHA256 and encoded as Base64 so users cannot view or tamper with backup files in plain text.
 - High-efficiency Win32 kernel hooks and APIs (`GetSystemTimes`, `GlobalMemoryStatusEx`, `GetTickCount64`, `GetExtendedTcpTable`) consume negligible CPU (<0.2%) and minimal memory.
 - Silent startup support (`--minimized`) starts monitoring immediately on Windows boot without requiring manual opening.
-- Native Taskbar Icon: Registers an explicit AppUserModelID and delivers `WM_SETICON` to ensure the crisp application icon is always displayed in the Windows taskbar.
+- **Multi-Endpoint Sync**: Connects to the built-in default endpoint (`systemrecorder.nolymbs.com`) and optionally syncs simultaneously to a second self-hosted server configured during Setup or via **Settings → Sync data to server (⚙)**.
+
+---
+
+## 🐳 Self-Hosted Docker Backend
+
+You can deploy your own private System Recorder backend using **Docker Compose** and **SQLite** in minutes:
+
+### 1. Clone or Download the `backend/` Folder
+```bash
+git clone https://github.com/nolymbs/system_recorder.git
+cd system_recorder/backend
+```
+
+### 2. Configure `docker-compose.yaml`
+Update `ADMIN_USERNAME`, `ADMIN_PASSWORD`, and mount paths (`./data` for SQLite DB and `./config` for runtime config):
+```yaml
+services:
+  system-recorder-backend:
+    build: .
+    container_name: system-recorder-backend
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - ADMIN_USERNAME=admin
+      - ADMIN_PASSWORD=changeme123
+      - DB_PATH=/app/data/system_recorder.db
+      - CONFIG_PATH=/app/config
+      - PORT=8080
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config
+```
+
+### 3. Start the Backend Server
+```bash
+docker compose up -d --build
+```
+
+### 4. Verify Health & Open Admin Panel
+- **Health Check URL (`GET /`)**: Returns `server is healthy` when SQLite and config storage are operational (`server is not healthy` on error).
+- **Admin Dashboard URL**: Open `http://YOUR-SERVER-IP:8080/adminnn` and log in using `ADMIN_USERNAME` and `ADMIN_PASSWORD` from `docker-compose.yaml`.
+  - Inspect all connected machines with top User Profile & Hardware specs (Installer Username, Full Name, Actual Windows Username, OS Build, CPU, RAM, GPU) alongside the exact **Mouse & Keyboard**, **App Usage**, **Network Traffic**, and **Live Monitor** views.
+
+### 5. Connect the Windows App
+1. In the **Setup Wizard (`Setup.exe`)**, complete Step 1 (**User Name**, **First Name**, **Last Name**).
+2. On Step 2, check **Enable Custom Server Sync** and enter your server URL (e.g. `http://YOUR-SERVER-IP:8080` or `https://stats.yourdomain.com`).
+3. Or configure/test it anytime via **Settings (⚙) → Sync data to server (⚙)** inside the running app. System Recorder will sync concurrently to both `systemrecorder.nolymbs.com` and your custom backend.
 
 ---
 

@@ -206,7 +206,7 @@
                         </Grid>
 
                         <!-- 9 BOXES WITH ROUNDED CORNERS (7 Days + MIN + MAX) -->
-                        <Grid x:Name="GridNineBoxesMk" Grid.Row="1" Height="140" Margin="0,0,0,12">
+                        <Grid x:Name="GridNineBoxesMk" Grid.Row="1" Height="132" Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="*"/>
@@ -222,7 +222,7 @@
                         </Grid>
 
                         <!-- LEGEND & STREAK -->
-                        <Grid Grid.Row="2" Margin="0,0,0,14">
+                        <Grid Grid.Row="2" Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
@@ -251,100 +251,253 @@
                             <TextBlock x:Name="TxtStreakDashboard" Grid.Column="1" Text="1 day streak" FontSize="11" Foreground="{StaticResource TextMutedBrush}"/>
                         </Grid>
 
-                        <!-- TODAY'S BREAKDOWN & ALL-TIME SUMMARY -->
-                        <Border Grid.Row="3" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="1"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
+                        <!-- BREAKDOWNS (TODAY, 7 DAYS, 30 DAYS, 365 DAYS) + LIFETIME HORIZONTAL BOX -->
+                        <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
+                            <StackPanel>
+                                <!-- 4 Period Breakdown Cards in a Row -->
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
 
-                                <!-- Left Column: Keyboard & Mouse Today -->
-                                <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="TODAY'S BREAKDOWN" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="0,0,0,10"/>
-
-                                    <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="A-Z Keys Today" FontSize="12.5" Foreground="{StaticResource TextMutedBrush}"/>
-                                        <TextBlock x:Name="TxtTodayKeysAlpha" Text="0" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
-                                    </Grid>
-                                    <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="Other Keys Today" FontSize="12.5" Foreground="{StaticResource TextMutedBrush}"/>
-                                        <TextBlock x:Name="TxtTodayKeysOther" Text="0" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
-                                    </Grid>
-                                    <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="Left Clicks Today" FontSize="12.5" Foreground="{StaticResource TextMutedBrush}"/>
-                                        <TextBlock x:Name="TxtTodayClicksLeft" Text="0" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
-                                    </Grid>
-                                    <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="Right Clicks Today" FontSize="12.5" Foreground="{StaticResource TextMutedBrush}"/>
-                                        <TextBlock x:Name="TxtTodayClicksRight" Text="0" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
-                                    </Grid>
-                                    <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="Mouse Distance Today" FontSize="12.5" Foreground="{StaticResource TextMutedBrush}"/>
-                                        <TextBlock x:Name="TxtTodayDistance" Text="0 m" FontWeight="SemiBold" Foreground="{StaticResource BrushDistance}" HorizontalAlignment="Right"/>
-                                    </Grid>
-                                    <Grid>
-                                        <TextBlock Text="System Uptime Today" FontSize="12.5" Foreground="{StaticResource TextMutedBrush}"/>
-                                        <TextBlock x:Name="TxtTodayUptime" Text="0m" FontWeight="SemiBold" Foreground="{StaticResource BrushUptime}" HorizontalAlignment="Right"/>
-                                    </Grid>
-                                </StackPanel>
-
-                                <!-- Divider -->
-                                <Border Grid.Column="1" Background="{StaticResource BorderBrush}"/>
-
-                                <!-- Right Column: Lifetime Stats -->
-                                <StackPanel Grid.Column="2" Margin="16,0,0,0">
-                                    <TextBlock Text="LIFETIME TOTALS" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="0,0,0,10"/>
-
-                                    <TextBlock x:Name="TxtLifetimePresses" Text="0 total presses" FontSize="18" FontWeight="Bold" Foreground="White" Margin="0,0,0,6"/>
-
-                                    <!-- 4-segment ratio bar -->
-                                    <Border Height="7" Background="{StaticResource BarTrackBrush}" CornerRadius="3.5" ClipToBounds="True" Margin="0,0,0,10">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition x:Name="ColRatioKa" Width="25*"/>
-                                                <ColumnDefinition x:Name="ColRatioKo" Width="25*"/>
-                                                <ColumnDefinition x:Name="ColRatioCl" Width="25*"/>
-                                                <ColumnDefinition x:Name="ColRatioCr" Width="25*"/>
-                                            </Grid.ColumnDefinitions>
-                                            <Border Grid.Column="0" Background="{StaticResource BrushKeysAlpha}"/>
-                                            <Border Grid.Column="1" Background="{StaticResource BrushKeysOther}"/>
-                                            <Border Grid.Column="2" Background="{StaticResource BrushClicksLeft}"/>
-                                            <Border Grid.Column="3" Background="{StaticResource BrushClicksRight}"/>
-                                        </Grid>
+                                    <!-- 1. Today's Breakdown -->
+                                    <Border Grid.Column="0" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,5,0">
+                                        <StackPanel>
+                                            <TextBlock Text="TODAY'S BREAKDOWN" FontSize="10" FontWeight="Bold" Foreground="{StaticResource BrushKeysAlpha}" Margin="0,0,0,8"/>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="A-Z Keys" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtTodayKeysAlpha" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Other Keys" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtTodayKeysOther" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Left Clicks" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtTodayClicksLeft" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Right Clicks" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtTodayClicksRight" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Distance" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtTodayDistance" Text="0.0 m" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource BrushDistance}" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid>
+                                                <TextBlock Text="Uptime" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtTodayUptime" Text="0m" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource BrushUptime}" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                        </StackPanel>
                                     </Border>
 
-                                    <TextBlock x:Name="TxtLifetimeBreakdown" Text="0 A-Z · 0 other · 0 left · 0 right" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,6"/>
-                                    <TextBlock x:Name="TxtLifetimeDistance" Text="Total mouse distance: 0 m" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,6"/>
-                                    <TextBlock x:Name="TxtLifetimeUptime" Text="Total system uptime: 0m" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,6"/>
-                                    <TextBlock x:Name="TxtLifetimeSince" Text="since -" FontSize="11" Foreground="{StaticResource TextSubtleBrush}"/>
-                                </StackPanel>
-                            </Grid>
-                        </Border>
+                                    <!-- 2. Weekly Breakdown (Last 7 Days) -->
+                                    <Border Grid.Column="1" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="3,0,4,0">
+                                        <StackPanel>
+                                            <TextBlock Text="WEEKLY (7 DAYS)" FontSize="10" FontWeight="Bold" Foreground="{StaticResource BrushClicksLeft}" Margin="0,0,0,8"/>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="A-Z Keys" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtWeekKeysAlpha" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Other Keys" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtWeekKeysOther" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Left Clicks" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtWeekClicksLeft" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Right Clicks" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtWeekClicksRight" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Distance" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtWeekDistance" Text="0.0 m" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource BrushDistance}" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid>
+                                                <TextBlock Text="Uptime" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtWeekUptime" Text="0m" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource BrushUptime}" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- 3. Monthly Breakdown (Last 30 Days) -->
+                                    <Border Grid.Column="2" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="4,0,3,0">
+                                        <StackPanel>
+                                            <TextBlock Text="MONTHLY (30 DAYS)" FontSize="10" FontWeight="Bold" Foreground="{StaticResource BrushClicksRight}" Margin="0,0,0,8"/>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="A-Z Keys" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtMonthKeysAlpha" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Other Keys" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtMonthKeysOther" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Left Clicks" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtMonthClicksLeft" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Right Clicks" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtMonthClicksRight" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Distance" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtMonthDistance" Text="0.0 m" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource BrushDistance}" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid>
+                                                <TextBlock Text="Uptime" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtMonthUptime" Text="0m" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource BrushUptime}" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- 4. Yearly Breakdown (Last 365 Days) -->
+                                    <Border Grid.Column="3" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="5,0,0,0">
+                                        <StackPanel>
+                                            <TextBlock Text="YEARLY (365 DAYS)" FontSize="10" FontWeight="Bold" Foreground="{StaticResource BrushUptime}" Margin="0,0,0,8"/>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="A-Z Keys" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtYearKeysAlpha" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Other Keys" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtYearKeysOther" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Left Clicks" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtYearClicksLeft" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Right Clicks" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtYearClicksRight" Text="0" FontSize="11.5" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="Distance" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtYearDistance" Text="0.0 m" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource BrushDistance}" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <Grid>
+                                                <TextBlock Text="Uptime" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}"/>
+                                                <TextBlock x:Name="TxtYearUptime" Text="0m" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource BrushUptime}" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+
+                                <!-- 5. LIFETIME TOTALS HORIZONTAL BOX UNDER ALL -->
+                                <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14,12">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="240"/>
+                                            <ColumnDefinition Width="1"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel Grid.Column="0" Margin="0,0,14,0" VerticalAlignment="Center">
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="LIFETIME TOTALS" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}"/>
+                                                <TextBlock x:Name="TxtLifetimeSince" Text="since -" FontSize="10.5" Foreground="{StaticResource TextSubtleBrush}" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <TextBlock x:Name="TxtLifetimePresses" Text="0 total presses" FontSize="17" FontWeight="Bold" Foreground="White" Margin="0,0,0,8"/>
+
+                                            <!-- 4-segment ratio bar -->
+                                            <Border Height="7" Background="{StaticResource BarTrackBrush}" CornerRadius="3.5" ClipToBounds="True">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition x:Name="ColRatioKa" Width="25*"/>
+                                                        <ColumnDefinition x:Name="ColRatioKo" Width="25*"/>
+                                                        <ColumnDefinition x:Name="ColRatioCl" Width="25*"/>
+                                                        <ColumnDefinition x:Name="ColRatioCr" Width="25*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border Grid.Column="0" Background="{StaticResource BrushKeysAlpha}"/>
+                                                    <Border Grid.Column="1" Background="{StaticResource BrushKeysOther}"/>
+                                                    <Border Grid.Column="2" Background="{StaticResource BrushClicksLeft}"/>
+                                                    <Border Grid.Column="3" Background="{StaticResource BrushClicksRight}"/>
+                                                </Grid>
+                                            </Border>
+                                        </StackPanel>
+
+                                        <Border Grid.Column="1" Background="{StaticResource BorderBrush}"/>
+
+                                        <StackPanel Grid.Column="2" Margin="16,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock x:Name="TxtLifetimeBreakdown" Text="0 A-Z · 0 other · 0 left · 0 right" FontSize="12" Foreground="White" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="TxtLifetimeDistance" Grid.Column="0" Text="Total mouse distance: 0.0 m" FontSize="12" Foreground="{StaticResource BrushDistance}" FontWeight="SemiBold"/>
+                                                <TextBlock x:Name="TxtLifetimeUptime" Grid.Column="1" Text="Total system uptime: 0m" FontSize="12" Foreground="{StaticResource BrushUptime}" FontWeight="SemiBold"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
                     </Grid>
 
                     <!-- TAB 1: ACTIVE WINDOW PROGRAMS -->
                     <Grid x:Name="ViewActivePrograms" Grid.Row="1" Visibility="Collapsed">
                         <Grid.RowDefinitions>
-                            <!-- Top 5 Active Windows Chart -->
+                            <!-- Top 10 Active Windows Chart (Today) -->
+                            <RowDefinition Height="Auto"/>
+                            <!-- 3 Small Boxes Row: Weekly Top 5 (7D), Monthly Top 5 (30D), Yearly Top 5 (365D) -->
                             <RowDefinition Height="Auto"/>
                             <!-- Detailed Box for Overall Program Used Time -->
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
                         <!-- Top 10 Active Programs Section -->
-                        <Border Grid.Row="0" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="16,12" Margin="0,0,0,12">
+                        <Border Grid.Row="0" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
                             <StackPanel>
-                                <TextBlock Text="TOP 10 ACTIVE WINDOW PROGRAMS (TODAY)" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="0,0,0,10"/>
-                                <StackPanel x:Name="PnlTop5Apps">
-                                    <!-- Program Bars populated programmatically -->
-                                </StackPanel>
+                                <TextBlock Text="TOP 10 ACTIVE WINDOW PROGRAMS (TODAY)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="0,0,0,6"/>
+                                <ScrollViewer MaxHeight="195" VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="PnlTop5Apps">
+                                        <!-- Program Bars populated programmatically -->
+                                    </StackPanel>
+                                </ScrollViewer>
                             </StackPanel>
                         </Border>
 
+                        <!-- 3 Small-Width Boxes in a Row: 7 Days, 30 Days, 365 Days Top 5 -->
+                        <Grid Grid.Row="1" Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Box 1: Weekly Top 5 (7 Days) -->
+                            <Border Grid.Column="0" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,5,0">
+                                <StackPanel>
+                                    <TextBlock Text="WEEKLY TOP 5 (7 DAYS)" FontSize="10" FontWeight="Bold" Foreground="{StaticResource BrushClicksLeft}" Margin="0,0,0,6"/>
+                                    <StackPanel x:Name="PnlTop5Apps7Days"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Box 2: Monthly Top 5 (30 Days) -->
+                            <Border Grid.Column="1" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="3,0,3,0">
+                                <StackPanel>
+                                    <TextBlock Text="MONTHLY TOP 5 (30 DAYS)" FontSize="10" FontWeight="Bold" Foreground="{StaticResource BrushClicksRight}" Margin="0,0,0,6"/>
+                                    <StackPanel x:Name="PnlTop5Apps30Days"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Box 3: Yearly Top 5 (365 Days) -->
+                            <Border Grid.Column="2" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="5,0,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="YEARLY TOP 5 (365 DAYS)" FontSize="10" FontWeight="Bold" Foreground="{StaticResource BrushUptime}" Margin="0,0,0,6"/>
+                                    <StackPanel x:Name="PnlTop5Apps365Days"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
                         <!-- Detailed Box: All Tracked Programs -->
-                        <Border Grid.Row="1" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Border Grid.Row="2" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14,12">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
@@ -352,9 +505,9 @@
                                 </Grid.RowDefinitions>
 
                                 <!-- Header & Search Filter -->
-                                <Grid Grid.Row="0" Margin="0,0,0,10">
-                                    <TextBlock Text="ALL TRACKED PROGRAMS (OVERALL USAGE TIME)" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" VerticalAlignment="Center"/>
-                                    <TextBox x:Name="TxtFilterApps" Width="180" Height="24" Background="#141518" BorderBrush="#333742" Foreground="White" Padding="4,2" HorizontalAlignment="Right" VerticalAlignment="Center" TextChanged="TxtFilterApps_TextChanged"/>
+                                <Grid Grid.Row="0" Margin="0,0,0,8">
+                                    <TextBlock Text="ALL TRACKED PROGRAMS (OVERALL USAGE TIME)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="TxtFilterApps" Width="180" Height="24" Background="#141518" BorderBrush="#333742" Foreground="White" CaretBrush="White" Padding="4,2" HorizontalAlignment="Right" VerticalAlignment="Center" TextChanged="TxtFilterApps_TextChanged"/>
                                 </Grid>
 
                                 <!-- Programs List -->
@@ -464,16 +617,37 @@
                         </Grid>
 
                         <!-- TOP BANDWIDTH USING PROGRAMS (FOREGROUND & BACKGROUND) -->
-                        <Border Grid.Row="4" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Border Grid.Row="4" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="16,12">
                             <Grid>
                                 <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
 
-                                <TextBlock Grid.Row="0" Text="INTERNET DATA TRANSFER BY APPLICATION (INTERNET TRAFFIC ONLY · EXCLUDES DISK I/O)" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="0,0,0,10"/>
+                                <TextBlock Grid.Row="0" Text="INTERNET DATA TRANSFER BY APPLICATION" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="0,0,0,8"/>
 
-                                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                <!-- Fixed 6-Column Header -->
+                                <Border Grid.Row="1" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,0,14,6" Margin="0,0,0,6">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="86"/>
+                                            <ColumnDefinition Width="86"/>
+                                            <ColumnDefinition Width="86"/>
+                                            <ColumnDefinition Width="86"/>
+                                            <ColumnDefinition Width="86"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="APPLICATION" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="TODAY" FontSize="10" FontWeight="Bold" Foreground="{StaticResource BrushDownload}"/>
+                                        <TextBlock Grid.Column="2" Text="7 DAYS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource BrushKeysAlpha}"/>
+                                        <TextBlock Grid.Column="3" Text="30 DAYS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource BrushClicksRight}"/>
+                                        <TextBlock Grid.Column="4" Text="365 DAYS" FontSize="10" FontWeight="Bold" Foreground="{StaticResource BrushUptime}"/>
+                                        <TextBlock Grid.Column="5" Text="TOTAL" FontSize="10" FontWeight="Bold" Foreground="White"/>
+                                    </Grid>
+                                </Border>
+
+                                <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
                                     <StackPanel x:Name="PnlNetworkAppsList">
                                         <!-- App network usage rows -->
                                     </StackPanel>
@@ -801,14 +975,38 @@
                                 <TextBlock Text="Installer &amp; Shortcuts..." FontSize="13" Foreground="White"/>
                             </Button>
 
+                            <!-- SYNC DATA TO SERVER WITH GEAR ICON -->
+                            <Grid Margin="0,0,8,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" Style="{StaticResource SettingsMenuItem}" Click="BtnToggleSync_Click">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="6"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Rectangle x:Name="IndicatorSync" Grid.Column="0" Width="3" Height="16" Fill="{StaticResource BrushKeysAlpha}" HorizontalAlignment="Left"/>
+                                        <TextBlock x:Name="TxtSyncLabel" Grid.Column="1" Text="Sync data to server" FontSize="13" Foreground="{StaticResource BrushKeysAlpha}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="TxtSyncStatus" Grid.Column="2" Text="On" FontSize="13" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </Button>
+                                <Button Grid.Column="1" Style="{StaticResource IconButton}" Width="28" Height="28" ToolTip="Configure Custom Sync Server URL" Click="BtnSyncGear_Click">
+                                    <Path Fill="{StaticResource TextMutedBrush}" Stretch="Uniform" Width="13" Height="13"
+                                          Data="M19.14,12.94c0.04,-0.3 0.06,-0.61 0.06,-0.94c0,-0.32 -0.02,-0.64 -0.07,-0.94l2.03,-1.58c0.18,-0.14 0.23,-0.41 0.12,-0.61l-1.92,-3.32c-0.12,-0.22 -0.37,-0.29 -0.59,-0.22l-2.39,0.96c-0.5,-0.38 -1.03,-0.7 -1.62,-0.94l-0.36,-2.54c-0.04,-0.24 -0.24,-0.41 -0.48,-0.41h-3.84c-0.24,0 -0.43,0.17 -0.47,0.41l-0.36,2.54c-0.59,0.24 -1.13,0.56 -1.62,0.94l-2.39,-0.96c-0.22,-0.08 -0.47,0 -0.59,0.22l-1.92,3.32c-0.12,0.21 -0.07,0.47 0.12,0.61l2.03,1.58c-0.05,0.3 -0.09,0.63 -0.09,0.94s0.02,0.64 0.07,0.94l-2.03,1.58c-0.18,0.14 -0.23,0.41 -0.12,0.61l1.92,3.32c0.12,0.22 0.37,0.29 0.59,0.22l2.39,-0.96c0.5,0.38 1.03,0.7 1.62,0.94l0.36,2.54c0.05,0.24 0.24,0.41 0.48,0.41h3.84c0.24,0 0.44,-0.17 0.47,-0.41l0.36,-2.54c0.59,-0.24 1.13,-0.56 1.62,-0.94l2.39,0.96c0.22,0.08 0.47,0 0.59,-0.22l1.92,-3.32c0.12,-0.22 0.07,-0.47 -0.12,-0.61l-2.01,-1.58zM12,15.6c-1.98,0 -3.6,-1.62 -3.6,-3.6s1.62,-3.6 3.6,-3.6s3.6,1.62 3.6,3.6s-1.62,3.6 -3.6,3.6z"/>
+                                </Button>
+                            </Grid>
+
                             <Border Height="1" Background="{StaticResource BorderBrush}" Margin="0,4"/>
                             <TextBlock Text="DATA BACKUP &amp; RESTORE" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextSubtleBrush}" Margin="14,6,14,4"/>
 
                             <Button Style="{StaticResource SettingsMenuItem}" Click="BtnExportData_Click">
-                                <TextBlock Text="📤 Export Backup (Save to file...)" FontSize="12.5" Foreground="White"/>
+                                <TextBlock Text="📤 Export Encrypted Backup..." FontSize="12.5" Foreground="White"/>
                             </Button>
                             <Button Style="{StaticResource SettingsMenuItem}" Click="BtnImportData_Click">
-                                <TextBlock Text="📥 Import Backup (Restore from file...)" FontSize="12.5" Foreground="White"/>
+                                <TextBlock Text="📥 Import Encrypted Backup..." FontSize="12.5" Foreground="White"/>
                             </Button>
                             <Button Style="{StaticResource SettingsMenuItem}" Click="BtnOpenDataFolder_Click">
                                 <TextBlock Text="📁 Open Data Folder in Documents" FontSize="12.5" Foreground="{StaticResource BrushDownload}"/>
@@ -819,6 +1017,38 @@
                             <Button Style="{StaticResource SettingsMenuItem}" Click="BtnExit_Click">
                                 <TextBlock Text="Exit" FontSize="13" Foreground="#f87171"/>
                             </Button>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <!-- ================= SERVER SYNC CONFIGURATION MODAL ================= -->
+                <Grid x:Name="SyncConfigModal" Grid.ColumnSpan="2" Visibility="Collapsed" Background="#DD0E0F12">
+                    <Border Width="410" VerticalAlignment="Center" HorizontalAlignment="Center" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="18">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,8">
+                                <TextBlock Text="Sync Data to Server" FontSize="15" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
+                                <Button Content="i  Docker Guide" FontSize="11" Height="24" Padding="8,0" HorizontalAlignment="Right" Style="{StaticResource IconButton}" Background="#242933" Foreground="{StaticResource BrushKeysAlpha}" Click="BtnSyncDockerGuide_Click" ToolTip="Open Docker Backend Self-Hosting Guide on GitHub"/>
+                            </Grid>
+                            <TextBlock Text="Default telemetry endpoint (systemrecorder.nolymbs.com) stays active automatically. Enter an optional self-hosted backend URL below to sync to both servers simultaneously." FontSize="11.5" TextWrapping="Wrap" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,12"/>
+
+                            <CheckBox x:Name="ChkSettingsSyncEnabled" Content="Enable Custom Server Sync URL" IsChecked="True" Foreground="White" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,10" Cursor="Hand"/>
+
+                            <TextBlock Text="Custom Backend Server URL (Optional):" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,4"/>
+                            <TextBox x:Name="TxtSettingsSyncUrl" Height="30" Background="#141518" Foreground="White" CaretBrush="White" BorderBrush="{StaticResource BorderBrush}" Padding="8,5" FontSize="12.5" Margin="0,0,0,6"/>
+                            <TextBlock x:Name="TxtSettingsSyncHealth" Text="Status: ready" FontSize="11" Foreground="{StaticResource BrushKeysAlpha}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" Content="Test" Margin="0,0,4,0" Height="30" Style="{StaticResource IconButton}" Background="#282a30" Foreground="White" Click="BtnSyncTest_Click"/>
+                                <Button Grid.Column="1" Content="Sync Now" Margin="4,0,4,0" Height="30" Style="{StaticResource IconButton}" Background="#243b38" Foreground="{StaticResource BrushKeysAlpha}" Click="BtnSyncNow_Click"/>
+                                <Button Grid.Column="2" Content="Cancel" Margin="4,0,4,0" Height="30" Style="{StaticResource IconButton}" Background="#282a30" Foreground="{StaticResource TextMutedBrush}" Click="BtnSyncCancel_Click"/>
+                                <Button Grid.Column="3" Content="Save" Margin="4,0,0,0" Height="30" Style="{StaticResource IconButton}" Background="#35caa4" Foreground="#141518" FontWeight="Bold" Click="BtnSyncSave_Click"/>
+                            </Grid>
                         </StackPanel>
                     </Border>
                 </Grid>

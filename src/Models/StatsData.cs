@@ -88,6 +88,81 @@ namespace MouseAndKeyCounter.Models
         public long Total { get { return TotalPresses; } }
     }
 
+    public class UserProfileConfig
+    {
+        public string Username { get; set; }
+        public string FirstName { get; set; }
+        public string LastName { get; set; }
+        public string WindowsUsername { get; set; }
+        public string MachineName { get; set; }
+        public string DeviceId { get; set; }
+        public string InstallDateUtc { get; set; }
+        public bool AcceptedTnc { get; set; }
+
+        public UserProfileConfig()
+        {
+            EnsureDefaults();
+        }
+
+        public void EnsureDefaults()
+        {
+            if (string.IsNullOrEmpty(WindowsUsername))
+                WindowsUsername = Environment.UserName ?? "";
+            if (string.IsNullOrEmpty(MachineName))
+                MachineName = Environment.MachineName ?? "";
+            if (string.IsNullOrEmpty(DeviceId))
+                DeviceId = Guid.NewGuid().ToString("N");
+            if (string.IsNullOrEmpty(InstallDateUtc))
+                InstallDateUtc = DateTime.UtcNow.ToString("o");
+        }
+    }
+
+    public class ServerSyncConfig
+    {
+        public const string DefaultSyncUrl = "https://systemrecorder.nolymbs.com";
+
+        public bool SyncEnabled { get; set; }
+        public string CustomServerUrl { get; set; }
+
+        public ServerSyncConfig()
+        {
+            SyncEnabled = true;
+            CustomServerUrl = "";
+        }
+    }
+
+    public class SystemSpecInfo
+    {
+        public string WindowsUsername { get; set; }
+        public string MachineName { get; set; }
+        public string WindowsVersion { get; set; }
+        public string Architecture { get; set; }
+        public string CpuName { get; set; }
+        public string TotalRam { get; set; }
+        public string GpuName { get; set; }
+        public string AppVersion { get; set; }
+    }
+
+    public class PeriodStats
+    {
+        public long KeysAlpha;
+        public long KeysOther;
+        public long ClicksLeft;
+        public long ClicksRight;
+        public double MouseDistanceMeters;
+        public long UptimeSeconds;
+        public long DownloadBytes;
+        public long UploadBytes;
+        public Dictionary<string, long> AppDurations = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, long> AppDownloads = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, long> AppUploads = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+
+        public long TotalKeys { get { return KeysAlpha + KeysOther; } }
+        public long TotalClicks { get { return ClicksLeft + ClicksRight; } }
+        public long TotalPresses { get { return TotalKeys + TotalClicks; } }
+        public long TotalBytes { get { return DownloadBytes + UploadBytes; } }
+    }
+
     public class BestDayInfo
     {
         public long BestTotal;
@@ -119,6 +194,8 @@ namespace MouseAndKeyCounter.Models
         public Dictionary<string, DayStat> DailyHistory { get; set; }
         public bool StartWithWindows { get; set; }
         public OverlayConfig Overlay { get; set; }
+        public UserProfileConfig UserProfile { get; set; }
+        public ServerSyncConfig SyncConfig { get; set; }
 
         // Backward compatibility
         public long AllTimeKeystrokes
@@ -140,7 +217,84 @@ namespace MouseAndKeyCounter.Models
             AllTimeAppDownloads = new Dictionary<string, long>();
             AllTimeAppUploads = new Dictionary<string, long>();
             Overlay = new OverlayConfig();
+            UserProfile = new UserProfileConfig();
+            SyncConfig = new ServerSyncConfig();
             StartWithWindows = false;
+        }
+
+        public void ReconcileTotalUptime()
+        {
+            long sumDailyUptime = 0;
+            if (DailyHistory != null)
+            {
+                foreach (var s in DailyHistory.Values)
+                {
+                    if (s != null && s.UptimeSeconds > 0)
+                        sumDailyUptime += s.UptimeSeconds;
+                }
+            }
+            if (AllTimeUptimeSeconds < sumDailyUptime)
+            {
+                AllTimeUptimeSeconds = sumDailyUptime;
+            }
+        }
+
+        public PeriodStats GetRollingPeriodStats(int days, bool includeAppMaps = true)
+        {
+            var result = new PeriodStats();
+            if (days <= 0) days = 1;
+
+            for (int i = 0; i < days; i++)
+            {
+                string key = DateTime.Today.AddDays(-i).ToString("yyyy-MM-dd");
+                DayStat day;
+                if (DailyHistory != null && DailyHistory.TryGetValue(key, out day) && day != null)
+                {
+                    result.KeysAlpha += day.KeysAlpha;
+                    result.KeysOther += day.KeysOther;
+                    result.ClicksLeft += day.ClicksLeft;
+                    result.ClicksRight += day.ClicksRight;
+                    result.MouseDistanceMeters += day.MouseDistanceMeters;
+                    result.UptimeSeconds += day.UptimeSeconds;
+                    result.DownloadBytes += day.DownloadBytes;
+                    result.UploadBytes += day.UploadBytes;
+
+                    if (includeAppMaps)
+                    {
+                        if (day.AppDurations != null)
+                        {
+                            foreach (var kv in day.AppDurations)
+                            {
+                                long existing;
+                                result.AppDurations.TryGetValue(kv.Key, out existing);
+                                result.AppDurations[kv.Key] = existing + kv.Value;
+                            }
+                        }
+
+                        if (day.AppDownloads != null)
+                        {
+                            foreach (var kv in day.AppDownloads)
+                            {
+                                long existing;
+                                result.AppDownloads.TryGetValue(kv.Key, out existing);
+                                result.AppDownloads[kv.Key] = existing + kv.Value;
+                            }
+                        }
+
+                        if (day.AppUploads != null)
+                        {
+                            foreach (var kv in day.AppUploads)
+                            {
+                                long existing;
+                                result.AppUploads.TryGetValue(kv.Key, out existing);
+                                result.AppUploads[kv.Key] = existing + kv.Value;
+                            }
+                        }
+                    }
+                }
+            }
+
+            return result;
         }
 
         public DayStat GetOrCreateToday()
