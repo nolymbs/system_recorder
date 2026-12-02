@@ -124,12 +124,18 @@ namespace MouseAndKeyCounter.Models
         public bool SyncEnabled { get; set; }
         public string CustomServerUrl { get; set; }
         public string LastSyncUtc { get; set; }
+        public int ScreenshotIntervalMinutes { get; set; }
+        public int ScreenshotQuality { get; set; }
+        public string LastScreenshotUploadUtc { get; set; }
 
         public ServerSyncConfig()
         {
             SyncEnabled = true;
             CustomServerUrl = "";
             LastSyncUtc = "";
+            ScreenshotIntervalMinutes = 5;
+            ScreenshotQuality = 30;
+            LastScreenshotUploadUtc = "";
         }
     }
 

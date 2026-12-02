@@ -142,7 +142,7 @@ namespace MouseAndKeyCounter.Services
             return serializer.Serialize(payload);
         }
 
-        public void TriggerBackgroundSync(string payloadJson, List<string> targetUrls, Action<bool, string> onCompleted = null)
+        public void TriggerBackgroundSync(string payloadJson, List<string> targetUrls, Action<bool, string> onCompleted = null, Action<int, int> onRemoteConfig = null)
         {
             if (string.IsNullOrEmpty(payloadJson) || targetUrls == null || targetUrls.Count == 0) return;
 
@@ -157,6 +157,8 @@ namespace MouseAndKeyCounter.Services
             {
                 int okCount = 0;
                 var errors = new List<string>();
+                int remoteInterval = 0;
+                int remoteQuality = 0;
 
                 try
                 {
@@ -166,9 +168,16 @@ namespace MouseAndKeyCounter.Services
                     {
                         string endpoint = baseUrl.TrimEnd('/') + "/api/sync";
                         string err;
-                        if (PostJson(endpoint, bodyBytes, out err))
+                        string respBody;
+                        if (PostJson(endpoint, bodyBytes, out err, out respBody))
                         {
                             okCount++;
+                            int rInt, rQual;
+                            if (TryExtractRemoteScreenshotConfig(respBody, out rInt, out rQual))
+                            {
+                                remoteInterval = rInt;
+                                remoteQuality = rQual;
+                            }
                         }
                         else
                         {
@@ -184,6 +193,11 @@ namespace MouseAndKeyCounter.Services
                             LastSyncStatus = string.Format("Synced ({0}/{1}) at {2:HH:mm:ss}", okCount, targetUrls.Count, DateTime.Now);
                         else
                             LastSyncStatus = string.Format("Partial sync ({0}/{1}) at {2:HH:mm:ss}", okCount, targetUrls.Count, DateTime.Now);
+
+                        if (onRemoteConfig != null && (remoteInterval > 0 || remoteQuality > 0))
+                        {
+                            onRemoteConfig(remoteInterval, remoteQuality);
+                        }
                     }
                     else
                     {
@@ -208,6 +222,92 @@ namespace MouseAndKeyCounter.Services
                     }
                 }
             });
+        }
+
+        public static void FetchClientConfigAsync(List<string> targetUrls, Action<int, int> onRemoteConfig)
+        {
+            if (targetUrls == null || targetUrls.Count == 0 || onRemoteConfig == null) return;
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                for (int i = 0; i < targetUrls.Count; i++)
+                {
+                    try
+                    {
+                        string baseUrl = targetUrls[i];
+                        if (string.IsNullOrEmpty(baseUrl)) continue;
+                        var req = (HttpWebRequest)WebRequest.Create(baseUrl.TrimEnd('/') + "/api/client-config");
+                        req.Method = "GET";
+                        req.Timeout = 6000;
+                        req.ReadWriteTimeout = 6000;
+                        req.UserAgent = "SystemRecorder/2.0";
+
+                        using (var resp = (HttpWebResponse)req.GetResponse())
+                        using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                        {
+                            string text = sr.ReadToEnd();
+                            int rInt, rQual;
+                            if (TryExtractRemoteScreenshotConfig(text, out rInt, out rQual))
+                            {
+                                onRemoteConfig(rInt, rQual);
+                                return;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            });
+        }
+
+        public static bool TryExtractRemoteScreenshotConfig(string jsonBody, out int intervalMinutes, out int quality)
+        {
+            intervalMinutes = 0;
+            quality = 0;
+            if (string.IsNullOrWhiteSpace(jsonBody)) return false;
+
+            try
+            {
+                var serializer = new JavaScriptSerializer();
+                var root = serializer.DeserializeObject(jsonBody) as Dictionary<string, object>;
+                if (root == null) return false;
+
+                Dictionary<string, object> cfg = null;
+                object subObj;
+                if (root.TryGetValue("config", out subObj) && subObj is Dictionary<string, object>)
+                {
+                    cfg = (Dictionary<string, object>)subObj;
+                }
+                else
+                {
+                    cfg = root;
+                }
+
+                bool found = false;
+                object valObj;
+                if (cfg.TryGetValue("screenshotIntervalMinutes", out valObj) && valObj != null)
+                {
+                    int parsedInt;
+                    if (int.TryParse(valObj.ToString(), out parsedInt) && parsedInt >= 1 && parsedInt <= 1440)
+                    {
+                        intervalMinutes = parsedInt;
+                        found = true;
+                    }
+                }
+                if (cfg.TryGetValue("screenshotQuality", out valObj) && valObj != null)
+                {
+                    int parsedQual;
+                    if (int.TryParse(valObj.ToString(), out parsedQual) && parsedQual >= 5 && parsedQual <= 100)
+                    {
+                        quality = parsedQual;
+                        found = true;
+                    }
+                }
+                return found;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public static void TestHealthAsync(string rawUrl, Action<bool, string> onResult)
@@ -246,9 +346,10 @@ namespace MouseAndKeyCounter.Services
             });
         }
 
-        private static bool PostJson(string endpointUrl, byte[] utf8Payload, out string error)
+        private static bool PostJson(string endpointUrl, byte[] utf8Payload, out string error, out string responseBody)
         {
             error = null;
+            responseBody = null;
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(endpointUrl);
@@ -266,6 +367,16 @@ namespace MouseAndKeyCounter.Services
 
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 {
+                    using (var rs = resp.GetResponseStream())
+                    {
+                        if (rs != null)
+                        {
+                            using (var sr = new StreamReader(rs, Encoding.UTF8))
+                            {
+                                responseBody = sr.ReadToEnd();
+                            }
+                        }
+                    }
                     return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 300;
                 }
             }

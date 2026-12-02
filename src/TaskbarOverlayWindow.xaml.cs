@@ -96,6 +96,7 @@ namespace MouseAndKeyCounter
         private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
         private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
         private const int WS_EX_TOPMOST = 0x00000008;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_NOACTIVATE = 0x08000000;
@@ -120,6 +121,7 @@ namespace MouseAndKeyCounter
         private bool _isTemporarilyHidden = false;
         private bool _isInternalPositioning = false;
         private IntPtr _lastTaskbarHwnd = IntPtr.Zero;
+        private int _lastReservedTargetLeftPhys = 0;
         private readonly Dictionary<uint, bool> _shellPidCache = new Dictionary<uint, bool>();
 
         public TaskbarOverlayWindow(OverlayConfig config, Action openMainWindowAction)
@@ -157,6 +159,7 @@ namespace MouseAndKeyCounter
             {
                 SystemEvents.DisplaySettingsChanged += SystemEvents_DisplayOrPowerChanged;
                 SystemEvents.PowerModeChanged += SystemEvents_PowerModeChanged;
+                SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
             }
             catch { }
 
@@ -181,6 +184,7 @@ namespace MouseAndKeyCounter
                 if (_visibilityTimer != null) _visibilityTimer.Stop();
                 SystemEvents.DisplaySettingsChanged -= SystemEvents_DisplayOrPowerChanged;
                 SystemEvents.PowerModeChanged -= SystemEvents_PowerModeChanged;
+                SystemEvents.SessionSwitch -= SystemEvents_SessionSwitch;
             }
             catch { }
         }
@@ -189,10 +193,19 @@ namespace MouseAndKeyCounter
         {
             Dispatcher.BeginInvoke(new Action(delegate()
             {
+                _lastTaskbarHwnd = IntPtr.Zero;
                 if (_config != null && _config.IsPinnedToTaskbar) DockToTaskbar();
                 else ClampFloatingPosition();
                 CheckFullscreenAndTaskbarVisibility();
             }));
+        }
+
+        private void SystemEvents_SessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionUnlock)
+            {
+                SystemEvents_DisplayOrPowerChanged(sender, EventArgs.Empty);
+            }
         }
 
         private void SystemEvents_PowerModeChanged(object sender, PowerModeChangedEventArgs e)
@@ -266,10 +279,10 @@ namespace MouseAndKeyCounter
 
             if (_config.IsPinnedToTaskbar)
             {
-                // Native taskbar item mode: transparent background, zero border, arrow cursor, and docked
-                OverlayPill.Background = (Brush)new BrushConverter().ConvertFromString("#01000000");
+                // Docked taskbar pill mode: seamless dark translucent backdrop keeps text crisp even if buttons reach underneath
+                OverlayPill.Background = (Brush)new BrushConverter().ConvertFromString("#D914161B");
                 OverlayPill.BorderThickness = new Thickness(0);
-                OverlayPill.CornerRadius = new CornerRadius(0);
+                OverlayPill.CornerRadius = new CornerRadius(4);
                 OverlayPill.Cursor = Cursors.Arrow;
                 DockToTaskbar();
             }
@@ -450,6 +463,10 @@ namespace MouseAndKeyCounter
                     IntPtr myHwnd = IntPtr.Zero;
                     try { myHwnd = new WindowInteropHelper(this).Handle; } catch { }
                     EnsureTopmostAboveTaskbar(myHwnd, taskbarHwnd);
+                    if (_config.IsPinnedToTaskbar && _lastReservedTargetLeftPhys > 0 && taskbarHwnd != IntPtr.Zero)
+                    {
+                        ReserveTaskbarSpace(taskbarHwnd, _lastReservedTargetLeftPhys);
+                    }
                 }
             }
             catch { }
@@ -537,16 +554,23 @@ namespace MouseAndKeyCounter
 
                         if (!IsShellOrSystemWindow(className))
                         {
-                            if (IsWindowVisible(fgHwnd) && !IsIconic(fgHwnd))
+                            int fgExStyle = GetWindowLong(fgHwnd, GWL_EXSTYLE);
+                            bool isHelperTool = (fgExStyle & WS_EX_TOOLWINDOW) != 0 || (fgExStyle & WS_EX_TRANSPARENT) != 0;
+
+                            if (!isHelperTool && IsWindowVisible(fgHwnd) && !IsIconic(fgHwnd))
                             {
                                 RECT fgRect;
                                 if (GetWindowRect(fgHwnd, out fgRect) && fgRect.Right > fgRect.Left && fgRect.Bottom > fgRect.Top)
                                 {
-                                    // 1. Check if foreground window covers taskbar rectangle completely
-                                    if (fgRect.Left <= tbRect.Left + 2 && fgRect.Right >= tbRect.Right - 2 &&
-                                        fgRect.Top <= tbRect.Top + 2 && fgRect.Bottom >= tbRect.Bottom - 2)
+                                    // If taskbar itself sits ABOVE fgHwnd in Z-order, fgHwnd is NOT covering taskbar
+                                    if (!IsWindowAbove(taskbarHwnd, fgHwnd))
                                     {
-                                        return true;
+                                        // 1. Check if foreground window covers taskbar rectangle completely
+                                        if (fgRect.Left <= tbRect.Left + 2 && fgRect.Right >= tbRect.Right - 2 &&
+                                            fgRect.Top <= tbRect.Top + 2 && fgRect.Bottom >= tbRect.Bottom - 2)
+                                        {
+                                            return true;
+                                        }
                                     }
 
                                     // 2. Check if foreground window is fullscreen or borderless fullscreen on monitor
@@ -705,6 +729,7 @@ namespace MouseAndKeyCounter
                             if (Math.Abs(Top - targetTopDip) > 1) Top = targetTopDip;
                         }
 
+                        _lastReservedTargetLeftPhys = targetLeftPhys;
                         ReserveTaskbarSpace(taskbarHwnd, targetLeftPhys);
                         return;
                     }
@@ -725,12 +750,28 @@ namespace MouseAndKeyCounter
             }
         }
 
+        private void ClampRightEdgeLeftOfOverlay(IntPtr hwnd, int targetScreenLeft)
+        {
+            if (hwnd == IntPtr.Zero || targetScreenLeft <= 50) return;
+            RECT rc;
+            if (GetWindowRect(hwnd, out rc))
+            {
+                int maxRight = targetScreenLeft - 4;
+                if (rc.Right > maxRight && rc.Left < maxRight)
+                {
+                    int newWidth = Math.Max(50, maxRight - rc.Left);
+                    SetWindowPos(hwnd, IntPtr.Zero, 0, 0, newWidth, rc.Bottom - rc.Top,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+        }
+
         private void ReserveTaskbarSpace(IntPtr taskbarHwnd, int targetScreenLeft)
         {
             try
             {
-                // In classic taskbar (Windows 10 / ExplorerPatcher / StartAllBack):
-                // Shell_TrayWnd -> ReBarWindow32 -> MSTaskSwWClass
+                // Shrink taskbar task-list containers (ReBarWindow32 -> MSTaskSwWClass -> MSTaskListWClass)
+                // so opened window buttons stop cleanly to the left of the speed tray widget.
                 IntPtr rebarHwnd = FindWindowEx(taskbarHwnd, IntPtr.Zero, "ReBarWindow32", null);
                 IntPtr taskSwHwnd = IntPtr.Zero;
                 if (rebarHwnd != IntPtr.Zero)
@@ -744,31 +785,12 @@ namespace MouseAndKeyCounter
 
                 if (taskSwHwnd != IntPtr.Zero)
                 {
-                    RECT taskSwRect;
-                    if (GetWindowRect(taskSwHwnd, out taskSwRect))
-                    {
-                        if (taskSwRect.Right > targetScreenLeft)
-                        {
-                            int newWidth = Math.Max(50, targetScreenLeft - taskSwRect.Left - 4);
-                            SetWindowPos(taskSwHwnd, IntPtr.Zero, 0, 0, newWidth, taskSwRect.Bottom - taskSwRect.Top,
-                                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-                        }
-                    }
+                    IntPtr taskListHwnd = FindWindowEx(taskSwHwnd, IntPtr.Zero, "MSTaskListWClass", null);
+                    ClampRightEdgeLeftOfOverlay(taskListHwnd, targetScreenLeft);
+                    ClampRightEdgeLeftOfOverlay(taskSwHwnd, targetScreenLeft);
                 }
 
-                if (rebarHwnd != IntPtr.Zero)
-                {
-                    RECT rebarRect;
-                    if (GetWindowRect(rebarHwnd, out rebarRect))
-                    {
-                        if (rebarRect.Right > targetScreenLeft)
-                        {
-                            int newWidth = Math.Max(50, targetScreenLeft - rebarRect.Left - 4);
-                            SetWindowPos(rebarHwnd, IntPtr.Zero, 0, 0, newWidth, rebarRect.Bottom - rebarRect.Top,
-                                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-                        }
-                    }
-                }
+                ClampRightEdgeLeftOfOverlay(rebarHwnd, targetScreenLeft);
             }
             catch { }
         }

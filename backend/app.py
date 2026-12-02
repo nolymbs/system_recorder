@@ -1,26 +1,40 @@
+import asyncio
 import base64
 import hashlib
 import hmac
+import io
 import json
 import os
+import re
 import secrets
+import shutil
 import sqlite3
 import time
+import uuid
+import zipfile
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
 DB_PATH = os.environ.get("DB_PATH", "/app/data/system_recorder.db")
 CONFIG_PATH = os.environ.get("CONFIG_PATH", "/app/config")
+SCREENSHOTS_DIR = os.environ.get("SCREENSHOTS_DIR", os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "screenshots"))
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "changeme123")
 SESSION_COOKIE_NAME = "sr_admin_session"
 SESSION_TTL_SECONDS = 86400 * 7
 
+DEFAULT_SHOT_INTERVAL_MINS = 5
+DEFAULT_SHOT_QUALITY = 30
+DEFAULT_SHOT_RETENTION_DAYS = 7
+MAX_ZIP_UPLOAD_BYTES = 150 * 1024 * 1024
+MAX_SINGLE_IMAGE_BYTES = 25 * 1024 * 1024
+
 app = FastAPI(title="System Recorder Backend", docs_url=None, redoc_url=None)
+_retention_task: Optional[asyncio.Task] = None
 
 
 def ensure_dirs_and_secret() -> str:
@@ -28,6 +42,7 @@ def ensure_dirs_and_secret() -> str:
     if db_dir:
         os.makedirs(db_dir, exist_ok=True)
     os.makedirs(CONFIG_PATH, exist_ok=True)
+    os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
 
     cfg_file = os.path.join(CONFIG_PATH, "config.json")
     cfg: Dict[str, Any] = {}
@@ -89,15 +104,162 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS screenshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT NOT NULL,
+                captured_date TEXT NOT NULL,
+                captured_hour INTEGER NOT NULL,
+                captured_time TEXT NOT NULL,
+                captured_at_utc TEXT NOT NULL,
+                captured_epoch INTEGER NOT NULL,
+                file_path TEXT NOT NULL,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_screenshots_dev_epoch ON screenshots(device_id, captured_epoch DESC)"
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('screenshot_interval_minutes', ?)",
+            (str(DEFAULT_SHOT_INTERVAL_MINS),),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('screenshot_quality', ?)",
+            (str(DEFAULT_SHOT_QUALITY),),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('screenshot_retention_days', ?)",
+            (str(DEFAULT_SHOT_RETENTION_DAYS),),
+        )
         conn.commit()
     finally:
         conn.close()
 
 
+def _clamp_int(val: Any, default_val: int, min_val: int, max_val: int) -> int:
+    try:
+        n = int(val)
+        return max(min_val, min(max_val, n))
+    except Exception:
+        return default_val
+
+
+def get_screenshot_settings(conn: Optional[sqlite3.Connection] = None) -> Dict[str, int]:
+    own_conn = conn is None
+    if own_conn:
+        conn = get_db()
+    try:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+        kv = {r["key"]: r["value"] for r in rows}
+        return {
+            "screenshotIntervalMinutes": _clamp_int(
+                kv.get("screenshot_interval_minutes"), DEFAULT_SHOT_INTERVAL_MINS, 1, 1440
+            ),
+            "screenshotQuality": _clamp_int(
+                kv.get("screenshot_quality"), DEFAULT_SHOT_QUALITY, 5, 100
+            ),
+            "screenshotRetentionDays": _clamp_int(
+                kv.get("screenshot_retention_days"), DEFAULT_SHOT_RETENTION_DAYS, 1, 365
+            ),
+        }
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def _remove_file_and_empty_parents(rel_path: str) -> None:
+    if not rel_path:
+        return
+    root_abs = os.path.abspath(SCREENSHOTS_DIR)
+    full_abs = os.path.abspath(os.path.join(root_abs, rel_path))
+    if not full_abs.startswith(root_abs + os.sep):
+        return
+    try:
+        if os.path.isfile(full_abs):
+            os.remove(full_abs)
+    except Exception:
+        pass
+    cur = os.path.dirname(full_abs)
+    while cur.startswith(root_abs + os.sep) and cur != root_abs:
+        try:
+            if not os.listdir(cur):
+                os.rmdir(cur)
+                cur = os.path.dirname(cur)
+            else:
+                break
+        except Exception:
+            break
+
+
+def prune_expired_screenshots(
+    conn: Optional[sqlite3.Connection] = None,
+    retention_days: Optional[int] = None,
+) -> int:
+    own_conn = conn is None
+    if own_conn:
+        conn = get_db()
+    try:
+        if retention_days is None:
+            retention_days = get_screenshot_settings(conn)["screenshotRetentionDays"]
+        retention_days = _clamp_int(retention_days, DEFAULT_SHOT_RETENTION_DAYS, 1, 365)
+        cutoff_epoch = int(time.time()) - (retention_days * 86400)
+        rows = conn.execute(
+            "SELECT id, file_path FROM screenshots WHERE captured_epoch < ?",
+            (cutoff_epoch,),
+        ).fetchall()
+        for r in rows:
+            _remove_file_and_empty_parents(r["file_path"])
+        if rows:
+            conn.execute("DELETE FROM screenshots WHERE captured_epoch < ?", (cutoff_epoch,))
+            conn.commit()
+        return len(rows)
+    finally:
+        if own_conn:
+            conn.close()
+
+
+async def _retention_loop() -> None:
+    while True:
+        try:
+            await asyncio.sleep(900)
+            prune_expired_screenshots()
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
+
+
 @app.on_event("startup")
-def on_startup() -> None:
+async def on_startup() -> None:
+    global _retention_task
     ensure_dirs_and_secret()
     init_db()
+    try:
+        prune_expired_screenshots()
+    except Exception:
+        pass
+    try:
+        _retention_task = asyncio.create_task(_retention_loop())
+    except Exception:
+        pass
+
+
+@app.on_event("shutdown")
+async def on_shutdown() -> None:
+    if _retention_task is not None:
+        _retention_task.cancel()
 
 
 def sign_session(username: str) -> str:
@@ -320,10 +482,184 @@ async def sync_data(request: Request):
             ),
         )
         conn.commit()
+        cfg = get_screenshot_settings(conn)
     finally:
         conn.close()
 
-    return {"status": "ok", "deviceId": device_id, "syncedAt": now_utc}
+    return {
+        "status": "ok",
+        "deviceId": device_id,
+        "syncedAt": now_utc,
+        "config": {
+            "screenshotIntervalMinutes": cfg["screenshotIntervalMinutes"],
+            "screenshotQuality": cfg["screenshotQuality"],
+        },
+    }
+
+
+def _parse_capture_meta(
+    filename: str,
+    zip_date_tuple: Tuple[int, int, int, int, int, int],
+    manifest: Dict[str, Any],
+) -> Tuple[str, int, str, int, str]:
+    now_epoch = int(time.time())
+    entry_meta = manifest.get(filename)
+    if isinstance(entry_meta, dict):
+        c_date = str(entry_meta.get("capturedDate") or "")
+        c_time = str(entry_meta.get("capturedTime") or "")
+        c_hour = entry_meta.get("capturedHour")
+        c_epoch = entry_meta.get("capturedEpoch")
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", c_date) and re.match(r"^\d{2}:\d{2}$", c_time):
+            hour_int = _clamp_int(c_hour, int(c_time[:2]), 0, 23)
+            epoch_int = _clamp_int(c_epoch, now_epoch, 946684800, now_epoch + 86400)
+            iso_utc = datetime.fromtimestamp(epoch_int, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return c_date, hour_int, c_time, epoch_int, iso_utc
+
+    m = re.match(r"^(\d{4})-?(\d{2})-?(\d{2})[_T-](\d{2})[-:]?(\d{2})[-:]?(\d{2})", filename)
+    if m:
+        yr, mo, dy, hr, mn, sc = (int(g) for g in m.groups())
+        try:
+            dt = datetime(yr, mo, dy, hr, mn, sc, tzinfo=timezone.utc)
+            c_date = f"{yr:04d}-{mo:02d}-{dy:02d}"
+            c_time = f"{hr:02d}:{mn:02d}"
+            epoch_int = int(dt.timestamp())
+            return c_date, hr, c_time, epoch_int, dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        except Exception:
+            pass
+
+    try:
+        dt_zip = datetime(*zip_date_tuple, tzinfo=timezone.utc)
+        c_date = dt_zip.strftime("%Y-%m-%d")
+        c_time = dt_zip.strftime("%H:%M")
+        return c_date, dt_zip.hour, c_time, int(dt_zip.timestamp()), dt_zip.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except Exception:
+        dt_now = datetime.now(timezone.utc)
+        return (
+            dt_now.strftime("%Y-%m-%d"),
+            dt_now.hour,
+            dt_now.strftime("%H:%M"),
+            now_epoch,
+            dt_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+
+
+@app.get("/api/client-config")
+def client_config():
+    cfg = get_screenshot_settings()
+    return {
+        "screenshotIntervalMinutes": cfg["screenshotIntervalMinutes"],
+        "screenshotQuality": cfg["screenshotQuality"],
+    }
+
+
+@app.post("/api/screenshots/upload")
+async def upload_screenshots_zip(request: Request):
+    device_id = (
+        request.query_params.get("deviceId")
+        or request.headers.get("X-Device-Id")
+        or ""
+    ).strip()
+    if not device_id:
+        raise HTTPException(status_code=400, detail="Missing deviceId")
+
+    raw_bytes = await request.body()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Empty zip body")
+    if len(raw_bytes) > MAX_ZIP_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Zip archive exceeds upload limit")
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes), "r")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid zip archive")
+
+    conn = get_db()
+    saved_count = 0
+    pruned_count = 0
+    try:
+        cfg = get_screenshot_settings(conn)
+        retention_days = cfg["screenshotRetentionDays"]
+        cutoff_epoch = int(time.time()) - (retention_days * 86400)
+        safe_dev = re.sub(r"[^a-zA-Z0-9._-]", "_", device_id)[:96] or "unknown"
+        root_abs = os.path.abspath(SCREENSHOTS_DIR)
+
+        manifest: Dict[str, Any] = {}
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with zf:
+            for info in zf.infolist():
+                if not info.is_dir() and os.path.basename(info.filename.replace("\\", "/")).lower() == "manifest.json":
+                    if info.file_size <= 2 * 1024 * 1024:
+                        try:
+                            manifest = json.loads(zf.read(info).decode("utf-8")) or {}
+                        except Exception:
+                            manifest = {}
+                    break
+
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                    continue
+                base = os.path.basename(info.filename.replace("\\", "/"))
+                if not base or ".." in info.filename or not base.lower().endswith((".jpg", ".jpeg")):
+                    continue
+                if info.file_size <= 0 or info.file_size > MAX_SINGLE_IMAGE_BYTES:
+                    continue
+
+                img_bytes = zf.read(info)
+                if len(img_bytes) < 4 or img_bytes[:2] != b"\xff\xd8":
+                    continue
+
+                c_date, c_hour, c_time, c_epoch, c_iso = _parse_capture_meta(base, info.date_time, manifest)
+                if c_epoch < cutoff_epoch:
+                    continue
+
+                safe_name = f"{c_date}_{c_time.replace(':', '-')}_{uuid.uuid4().hex[:8]}.jpg"
+                rel_path = os.path.join(safe_dev, c_date, safe_name)
+                dest_abs = os.path.abspath(os.path.join(root_abs, rel_path))
+                if not dest_abs.startswith(root_abs + os.sep):
+                    continue
+
+                os.makedirs(os.path.dirname(dest_abs), exist_ok=True)
+                with open(dest_abs, "wb") as out_f:
+                    out_f.write(img_bytes)
+
+                conn.execute(
+                    """
+                    INSERT INTO screenshots (
+                        device_id, captured_date, captured_hour, captured_time,
+                        captured_at_utc, captured_epoch, file_path, file_size, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        device_id,
+                        c_date,
+                        c_hour,
+                        c_time,
+                        c_iso,
+                        c_epoch,
+                        rel_path,
+                        len(img_bytes),
+                        now_iso,
+                    ),
+                )
+                saved_count += 1
+
+        conn.commit()
+        pruned_count = prune_expired_screenshots(conn, retention_days)
+    finally:
+        conn.close()
+
+    return {
+        "status": "ok",
+        "extracted": saved_count,
+        "pruned": pruned_count,
+        "config": {
+            "screenshotIntervalMinutes": cfg["screenshotIntervalMinutes"],
+            "screenshotQuality": cfg["screenshotQuality"],
+        },
+    }
 
 
 # ===================== ADMIN PANEL (/adminnn) =====================
@@ -457,8 +793,121 @@ def admin_delete_device(device_id: str, request: Request):
 
     conn = get_db()
     try:
+        rows = conn.execute("SELECT file_path FROM screenshots WHERE device_id = ?", (device_id,)).fetchall()
+        for r in rows:
+            _remove_file_and_empty_parents(r["file_path"])
+        conn.execute("DELETE FROM screenshots WHERE device_id = ?", (device_id,))
         conn.execute("DELETE FROM devices WHERE device_id = ?", (device_id,))
         conn.commit()
+        return {"deleted": True}
+    finally:
+        conn.close()
+
+
+@app.get("/adminnn/api/settings")
+def admin_get_settings(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    return get_screenshot_settings()
+
+
+@app.post("/adminnn/api/settings")
+async def admin_save_settings(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid settings object")
+
+    interval_mins = _clamp_int(body.get("screenshotIntervalMinutes"), DEFAULT_SHOT_INTERVAL_MINS, 1, 1440)
+    quality_pct = _clamp_int(body.get("screenshotQuality"), DEFAULT_SHOT_QUALITY, 5, 100)
+    retention_days = _clamp_int(body.get("screenshotRetentionDays"), DEFAULT_SHOT_RETENTION_DAYS, 1, 365)
+
+    conn = get_db()
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('screenshot_interval_minutes', ?)",
+            (str(interval_mins),),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('screenshot_quality', ?)",
+            (str(quality_pct),),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('screenshot_retention_days', ?)",
+            (str(retention_days),),
+        )
+        conn.commit()
+        pruned = prune_expired_screenshots(conn, retention_days)
+    finally:
+        conn.close()
+
+    return {
+        "status": "ok",
+        "screenshotIntervalMinutes": interval_mins,
+        "screenshotQuality": quality_pct,
+        "screenshotRetentionDays": retention_days,
+        "pruned": pruned,
+    }
+
+
+@app.get("/adminnn/api/device/{device_id}/screenshots")
+def admin_list_screenshots(device_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    conn = get_db()
+    try:
+        prune_expired_screenshots(conn)
+        rows = conn.execute(
+            """
+            SELECT id, device_id, captured_date, captured_hour, captured_time,
+                   captured_at_utc, captured_epoch, file_size
+            FROM screenshots
+            WHERE device_id = ?
+            ORDER BY captured_date DESC, captured_hour DESC, captured_time ASC, id ASC
+            """,
+            (device_id,),
+        ).fetchall()
+        return {"screenshots": [dict(r) for r in rows]}
+    finally:
+        conn.close()
+
+
+@app.get("/adminnn/api/screenshot/{shot_id}")
+def admin_get_screenshot_image(shot_id: int, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    conn = get_db()
+    try:
+        row = conn.execute("SELECT file_path FROM screenshots WHERE id = ?", (shot_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Screenshot not found")
+        root_abs = os.path.abspath(SCREENSHOTS_DIR)
+        full_abs = os.path.abspath(os.path.join(root_abs, row["file_path"]))
+        if not full_abs.startswith(root_abs + os.sep) or not os.path.isfile(full_abs):
+            raise HTTPException(status_code=404, detail="Screenshot file missing")
+        return FileResponse(full_abs, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+    finally:
+        conn.close()
+
+
+@app.delete("/adminnn/api/screenshot/{shot_id}")
+def admin_delete_screenshot(shot_id: int, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    conn = get_db()
+    try:
+        row = conn.execute("SELECT file_path FROM screenshots WHERE id = ?", (shot_id,)).fetchone()
+        if row:
+            _remove_file_and_empty_parents(row["file_path"])
+            conn.execute("DELETE FROM screenshots WHERE id = ?", (shot_id,))
+            conn.commit()
         return {"deleted": True}
     finally:
         conn.close()
@@ -563,6 +1012,35 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
   .live-box { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; }
   .big-num { font-size: 34px; font-weight: 700; line-height: 1.1; }
   .empty-state { padding: 60px 20px; text-align: center; color: var(--muted); }
+
+  /* Screenshots Gallery & Admin Controls */
+  .shot-settings { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 14px; }
+  .shot-field { display: flex; flex-direction: column; gap: 4px; }
+  .shot-field label { font-size: 10.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+  .shot-field input[type=number] { width: 120px; background: #141518; color: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 12.5px; }
+  .btn-primary { background: var(--teal); color: #121518; border-color: var(--teal); }
+  .btn-primary:hover { background: #42e3b9; }
+  .date-sep { display: flex; align-items: center; gap: 10px; margin: 18px 0 10px 0; }
+  .date-sep-label { font-size: 13px; font-weight: 700; color: var(--teal); white-space: nowrap; }
+  .date-sep-line { flex: 1; height: 1px; background: var(--border); }
+  .date-sep-count { font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .hour-block { margin-bottom: 14px; }
+  .hour-sep { display: flex; align-items: center; gap: 8px; margin: 8px 0 8px 0; font-size: 11.5px; font-weight: 700; color: var(--blue); }
+  .hour-sep::after { content: ''; flex: 1; height: 1px; background: #232630; }
+  .shot-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  @media (max-width: 820px) { .shot-grid-4 { grid-template-columns: repeat(2, 1fr); } }
+  .shot-card { background: #141518; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; cursor: pointer; transition: transform 0.12s, border-color 0.12s; }
+  .shot-card:hover { transform: translateY(-2px); border-color: var(--teal); }
+  .shot-thumb { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; display: block; background: #0d0e11; }
+  .shot-meta { display: flex; justify-content: space-between; align-items: center; padding: 6px 9px; font-size: 11.5px; }
+  .shot-time { font-weight: 700; color: #fff; font-variant-numeric: tabular-nums; }
+  .shot-size { color: var(--subtle); font-size: 10.5px; }
+
+  /* Fullscreen Lightbox Modal */
+  .shot-modal { position: fixed; inset: 0; background: rgba(10, 11, 14, 0.92); z-index: 9999; display: none; flex-direction: column; align-items: center; justify-content: center; padding: 20px; }
+  .shot-modal.open { display: flex; }
+  .shot-modal-bar { width: 100%; max-width: 1200px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 10px; }
+  .shot-modal-img { max-width: 94vw; max-height: 82vh; border-radius: 8px; border: 1px solid var(--border); box-shadow: 0 20px 60px rgba(0,0,0,0.8); background: #000; }
 </style>
 </head>
 <body>
@@ -599,6 +1077,7 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
       <button class="tab-btn active" onclick="switchTab('mk', this)">🖱️ Mouse &amp; Keyboard</button>
       <button class="tab-btn" onclick="switchTab('apps', this)">🪟 App Usage</button>
       <button class="tab-btn" onclick="switchTab('net', this)">🌐 Network Traffic</button>
+      <button class="tab-btn" onclick="switchTab('shots', this)">📸 Screenshots</button>
     </div>
 
     <!-- TAB 0: MOUSE & KEYBOARD -->
@@ -695,6 +1174,56 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
         </div>
       </div>
     </div>
+
+    <!-- TAB 3: SCREENSHOTS & CAPTURE SETTINGS -->
+    <div id="tab-shots" style="display:none;">
+      <div class="card" style="margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+          <span class="card-title" style="color:var(--teal);margin:0;">SCREENSHOT CAPTURE &amp; RETENTION SETTINGS</span>
+          <span id="shotSettingsStatus" style="font-size:11.5px;color:var(--muted);">Applies globally to connected clients on next sync/upload</span>
+        </div>
+        <div class="shot-settings">
+          <div class="shot-field">
+            <label>Capture Frequency (mins)</label>
+            <input type="number" id="cfgShotInterval" min="1" max="1440" value="5">
+          </div>
+          <div class="shot-field">
+            <label>JPEG Quality (%)</label>
+            <input type="number" id="cfgShotQuality" min="5" max="100" value="30">
+          </div>
+          <div class="shot-field">
+            <label>Retention Period (days)</label>
+            <input type="number" id="cfgShotRetention" min="1" max="365" value="7">
+          </div>
+          <button class="btn btn-primary" onclick="saveScreenshotSettings()">Save Settings</button>
+          <button class="btn" onclick="loadScreenshots(true)">↻ Refresh Images</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:8px;">
+          <span class="card-title" style="color:var(--subtle);margin:0;">CAPTURED TIMELINE (24H FORMAT · 4 PER ROW)</span>
+          <span id="shotSummaryCount" style="font-size:11.5px;color:var(--muted);">0 images</span>
+        </div>
+        <div id="screenshotsGallery">
+          <div style="color:var(--muted);font-size:12.5px;padding:16px 0;">Select Screenshots tab to load captures.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SCREENSHOT LIGHTBOX MODAL -->
+  <div class="shot-modal" id="shotModal" onclick="if(event.target===this)closeShotModal()">
+    <div class="shot-modal-bar">
+      <div id="shotModalCaption" style="font-size:13.5px;font-weight:700;color:#fff;">-</div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn" onclick="navShot(-1)">‹ Prev</button>
+        <button class="btn" onclick="navShot(1)">Next ›</button>
+        <button class="btn btn-danger" onclick="deleteModalShot()">Delete</button>
+        <button class="btn" onclick="closeShotModal()">Close ✕</button>
+      </div>
+    </div>
+    <img id="shotModalImg" class="shot-modal-img" src="" alt="Screenshot preview">
   </div>
 
   <!-- RIGHT PANEL: LIVE MONITOR -->
@@ -737,6 +1266,23 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
 <script>
 let currentDeviceId = null;
 let currentData = null;
+let currentActiveTab = 'mk';
+let currentShots = [];
+let currentShotIndex = -1;
+
+function switchTab(name, btn) {
+  currentActiveTab = name;
+  document.getElementById('tab-mk').style.display = name==='mk' ? 'block' : 'none';
+  document.getElementById('tab-apps').style.display = name==='apps' ? 'block' : 'none';
+  document.getElementById('tab-net').style.display = name==='net' ? 'block' : 'none';
+  document.getElementById('tab-shots').style.display = name==='shots' ? 'block' : 'none';
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  if (name === 'shots') {
+    loadScreenshotSettings();
+    loadScreenshots(true);
+  }
+}
 
 function esc(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -790,13 +1336,6 @@ function dayShortLabel(daysAgo) {
   d.setDate(d.getDate() - daysAgo);
   return d.toLocaleDateString('en-US',{weekday:'short',day:'numeric'}).toUpperCase();
 }
-function switchTab(name, btn) {
-  document.getElementById('tab-mk').style.display = name==='mk' ? 'block' : 'none';
-  document.getElementById('tab-apps').style.display = name==='apps' ? 'block' : 'none';
-  document.getElementById('tab-net').style.display = name==='net' ? 'block' : 'none';
-  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-  if (btn) btn.classList.add('active');
-}
 
 async function loadDevices() {
   const res = await fetch('/adminnn/api/devices');
@@ -827,7 +1366,10 @@ async function loadDevices() {
 async function onSelectDevice() {
   const sel = document.getElementById('deviceSelect');
   currentDeviceId = sel.value;
-  if (currentDeviceId) await loadDeviceDetail(currentDeviceId);
+  if (currentDeviceId) {
+    await loadDeviceDetail(currentDeviceId);
+    if (currentActiveTab === 'shots') await loadScreenshots(true);
+  }
 }
 
 async function deleteCurrentDevice() {
@@ -1135,8 +1677,157 @@ function renderAllApps() {
     </div>`).join('');
 }
 
+async function loadScreenshotSettings() {
+  try {
+    const res = await fetch('/adminnn/api/settings');
+    if (!res.ok) return;
+    const cfg = await res.json();
+    document.getElementById('cfgShotInterval').value = cfg.screenshotIntervalMinutes ?? 5;
+    document.getElementById('cfgShotQuality').value = cfg.screenshotQuality ?? 30;
+    document.getElementById('cfgShotRetention').value = cfg.screenshotRetentionDays ?? 7;
+  } catch (e) {}
+}
+
+async function saveScreenshotSettings() {
+  const interval = Math.max(1, Math.min(1440, parseInt(document.getElementById('cfgShotInterval').value, 10) || 5));
+  const quality = Math.max(5, Math.min(100, parseInt(document.getElementById('cfgShotQuality').value, 10) || 30));
+  const retention = Math.max(1, Math.min(365, parseInt(document.getElementById('cfgShotRetention').value, 10) || 7));
+  const statusEl = document.getElementById('shotSettingsStatus');
+  statusEl.textContent = 'Saving...';
+  try {
+    const res = await fetch('/adminnn/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        screenshotIntervalMinutes: interval,
+        screenshotQuality: quality,
+        screenshotRetentionDays: retention
+      })
+    });
+    if (!res.ok) {
+      statusEl.textContent = 'Save failed (HTTP ' + res.status + ')';
+      statusEl.style.color = '#f87171';
+      return;
+    }
+    const saved = await res.json();
+    document.getElementById('cfgShotInterval').value = saved.screenshotIntervalMinutes;
+    document.getElementById('cfgShotQuality').value = saved.screenshotQuality;
+    document.getElementById('cfgShotRetention').value = saved.screenshotRetentionDays;
+    statusEl.style.color = 'var(--teal)';
+    statusEl.textContent = `✓ Saved (Every ${saved.screenshotIntervalMinutes}m · ${saved.screenshotQuality}% JPG · Retain ${saved.screenshotRetentionDays}d${saved.pruned ? ' · Pruned ' + saved.pruned : ''})`;
+    if (currentActiveTab === 'shots') await loadScreenshots(false);
+  } catch (e) {
+    statusEl.style.color = '#f87171';
+    statusEl.textContent = 'Error saving settings';
+  }
+}
+
+async function loadScreenshots(showLoading) {
+  if (!currentDeviceId) return;
+  const gal = document.getElementById('screenshotsGallery');
+  if (showLoading) gal.innerHTML = '<div style="color:var(--muted);font-size:12.5px;padding:16px 0;">Loading screenshots...</div>';
+  try {
+    const res = await fetch('/adminnn/api/device/' + encodeURIComponent(currentDeviceId) + '/screenshots');
+    if (res.status === 401) { window.location.href = '/adminnn'; return; }
+    if (!res.ok) return;
+    const data = await res.json();
+    currentShots = data.screenshots || [];
+    document.getElementById('shotSummaryCount').textContent = `${currentShots.length} image${currentShots.length === 1 ? '' : 's'} stored`;
+
+    if (currentShots.length === 0) {
+      gal.innerHTML = '<div style="color:var(--muted);font-size:12.5px;padding:18px 0;">No screenshots uploaded for this device yet. Clients capture every configured interval and upload compressed batches hourly.</div>';
+      return;
+    }
+
+    // Group by captured_date (already sorted DESC), then captured_hour (sorted DESC)
+    const dateGroups = new Map();
+    currentShots.forEach((s, idx) => {
+      s._idx = idx;
+      if (!dateGroups.has(s.captured_date)) dateGroups.set(s.captured_date, new Map());
+      const hrMap = dateGroups.get(s.captured_date);
+      const hrKey = String(s.captured_hour).padStart(2, '0');
+      if (!hrMap.has(hrKey)) hrMap.set(hrKey, []);
+      hrMap.get(hrKey).push(s);
+    });
+
+    let html = '';
+    for (const [dateStr, hrMap] of dateGroups.entries()) {
+      let totalOnDate = 0;
+      for (const arr of hrMap.values()) totalOnDate += arr.length;
+      html += `<div class="date-sep">
+        <span class="date-sep-label">📅 ${esc(dateStr)}</span>
+        <span class="date-sep-line"></span>
+        <span class="date-sep-count">${totalOnDate} screenshot${totalOnDate === 1 ? '' : 's'}</span>
+      </div>`;
+
+      for (const [hrStr, items] of hrMap.entries()) {
+        html += `<div class="hour-block">
+          <div class="hour-sep">🕒 ${esc(hrStr)}:00 – ${esc(hrStr)}:59 (${items.length})</div>
+          <div class="shot-grid-4">`;
+        for (const s of items) {
+          html += `<div class="shot-card" onclick="openShotModal(${s._idx})" title="${esc(s.captured_date)} ${esc(s.captured_time)}">
+            <img class="shot-thumb" src="/adminnn/api/screenshot/${s.id}" loading="lazy" alt="${esc(s.captured_date)} ${esc(s.captured_time)}">
+            <div class="shot-meta">
+              <span class="shot-time">${esc(s.captured_time)}</span>
+              <span class="shot-size">${fmtBytes(s.file_size)}</span>
+            </div>
+          </div>`;
+        }
+        html += `</div></div>`;
+      }
+    }
+    gal.innerHTML = html;
+  } catch (e) {
+    gal.innerHTML = '<div style="color:#f87171;font-size:12.5px;padding:16px 0;">Failed to load screenshots.</div>';
+  }
+}
+
+function openShotModal(idx) {
+  if (idx < 0 || idx >= currentShots.length) return;
+  currentShotIndex = idx;
+  const s = currentShots[idx];
+  document.getElementById('shotModalImg').src = '/adminnn/api/screenshot/' + s.id;
+  document.getElementById('shotModalCaption').textContent = `${s.captured_date} · ${s.captured_time} (24h) · ${fmtBytes(s.file_size)} · #${idx + 1} of ${currentShots.length}`;
+  document.getElementById('shotModal').classList.add('open');
+}
+
+function closeShotModal() {
+  document.getElementById('shotModal').classList.remove('open');
+  document.getElementById('shotModalImg').src = '';
+  currentShotIndex = -1;
+}
+
+function navShot(delta) {
+  if (currentShots.length === 0 || currentShotIndex < 0) return;
+  const next = (currentShotIndex + delta + currentShots.length) % currentShots.length;
+  openShotModal(next);
+}
+
+async function deleteModalShot() {
+  if (currentShotIndex < 0 || currentShotIndex >= currentShots.length) return;
+  const s = currentShots[currentShotIndex];
+  if (!confirm(`Delete screenshot from ${s.captured_date} ${s.captured_time}?`)) return;
+  await fetch('/adminnn/api/screenshot/' + s.id, { method: 'DELETE' });
+  closeShotModal();
+  await loadScreenshots(false);
+}
+
+document.addEventListener('keydown', e => {
+  const modal = document.getElementById('shotModal');
+  if (!modal || !modal.classList.contains('open')) return;
+  if (e.key === 'Escape') closeShotModal();
+  else if (e.key === 'ArrowLeft') navShot(-1);
+  else if (e.key === 'ArrowRight') navShot(1);
+});
+
 loadDevices();
-setInterval(() => { if (currentDeviceId) loadDeviceDetail(currentDeviceId); }, 15000);
+loadScreenshotSettings();
+setInterval(() => {
+  if (currentDeviceId) {
+    loadDeviceDetail(currentDeviceId);
+    if (currentActiveTab === 'shots' && currentShotIndex < 0) loadScreenshots(false);
+  }
+}, 15000);
 </script>
 </body>
 </html>

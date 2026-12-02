@@ -160,6 +160,10 @@ namespace MouseAndKeyCounter.Services
             data.UserProfile.EnsureDefaults();
             if (data.SyncConfig == null)
                 data.SyncConfig = new ServerSyncConfig();
+            if (data.SyncConfig.ScreenshotIntervalMinutes <= 0)
+                data.SyncConfig.ScreenshotIntervalMinutes = 5;
+            if (data.SyncConfig.ScreenshotQuality <= 0)
+                data.SyncConfig.ScreenshotQuality = 30;
             if (data.FirstRecordedDate == default(DateTime))
                 data.FirstRecordedDate = DateTime.Now;
 
