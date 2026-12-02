@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -9,17 +10,148 @@ using MouseAndKeyCounter.Models;
 
 namespace MouseAndKeyCounter.Services
 {
+    public class RemoteClientPolicy
+    {
+        public bool Online { get; set; }
+        public bool AcceptData { get; set; }
+        public bool AcceptTracking { get; set; }
+        public bool AcceptScreenshots { get; set; }
+        public int ScreenshotIntervalMinutes { get; set; }
+        public int ScreenshotQuality { get; set; }
+
+        public RemoteClientPolicy()
+        {
+            Online = false;
+            AcceptData = true;
+            AcceptTracking = true;
+            AcceptScreenshots = true;
+            ScreenshotIntervalMinutes = 5;
+            ScreenshotQuality = 30;
+        }
+    }
+
     public class SyncService
     {
         public const int MinSyncIntervalSeconds = 3600; // 60 minutes
         public const int MaxSyncIntervalSeconds = 7200; // 120 minutes
 
         private readonly object _stateLock = new object();
+        private readonly Dictionary<string, RemoteClientPolicy> _policiesByUrl =
+            new Dictionary<string, RemoteClientPolicy>(StringComparer.OrdinalIgnoreCase);
         private bool _isSyncing = false;
         private DateTime _lastSyncAttemptUtc = DateTime.MinValue;
 
         public string LastSyncStatus { get; private set; }
         public DateTime? LastSuccessSyncLocal { get; private set; }
+
+        public bool AnyEndpointOnline { get; private set; }
+        public bool EffectiveAcceptData { get; private set; }
+        public bool EffectiveAcceptTracking { get; private set; }
+        public bool EffectiveAcceptScreenshots { get; private set; }
+
+        public static byte[] EncryptTransitBytes(byte[] plainBytes, string password)
+        {
+            if (plainBytes == null) return null;
+            string pw = password ?? "";
+            byte[] aesKey;
+            byte[] hmacKey;
+            using (SHA256 sha = SHA256.Create())
+            {
+                aesKey = sha.ComputeHash(Encoding.UTF8.GetBytes("SR_TRANSIT_AES_V1::" + pw));
+                hmacKey = sha.ComputeHash(Encoding.UTF8.GetBytes("SR_TRANSIT_HMAC_V1::" + pw));
+            }
+
+            byte[] iv = new byte[16];
+            using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider())
+            {
+                rng.GetBytes(iv);
+            }
+
+            byte[] cipherBytes;
+            using (AesManaged aes = new AesManaged())
+            {
+                aes.KeySize = 256;
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                aes.Key = aesKey;
+                aes.IV = iv;
+                using (MemoryStream ms = new MemoryStream())
+                using (CryptoStream cs = new CryptoStream(ms, aes.CreateEncryptor(), CryptoStreamMode.Write))
+                {
+                    cs.Write(plainBytes, 0, plainBytes.Length);
+                    cs.FlushFinalBlock();
+                    cipherBytes = ms.ToArray();
+                }
+            }
+
+            byte[] packetNoMac = new byte[4 + 16 + cipherBytes.Length];
+            packetNoMac[0] = (byte)'S';
+            packetNoMac[1] = (byte)'R';
+            packetNoMac[2] = (byte)'T';
+            packetNoMac[3] = (byte)'1';
+            Buffer.BlockCopy(iv, 0, packetNoMac, 4, 16);
+            Buffer.BlockCopy(cipherBytes, 0, packetNoMac, 20, cipherBytes.Length);
+
+            byte[] mac;
+            using (HMACSHA256 hmac = new HMACSHA256(hmacKey))
+            {
+                mac = hmac.ComputeHash(packetNoMac);
+            }
+
+            byte[] finalPacket = new byte[packetNoMac.Length + mac.Length];
+            Buffer.BlockCopy(packetNoMac, 0, finalPacket, 0, packetNoMac.Length);
+            Buffer.BlockCopy(mac, 0, finalPacket, packetNoMac.Length, mac.Length);
+            return finalPacket;
+        }
+
+        public static byte[] DecryptTransitBytes(byte[] packet, string password)
+        {
+            if (packet == null || packet.Length < 4 + 16 + 16 + 32) return null;
+            if (packet[0] != (byte)'S' || packet[1] != (byte)'R' || packet[2] != (byte)'T' || packet[3] != (byte)'1')
+                return null;
+
+            string pw = password ?? "";
+            byte[] aesKey;
+            byte[] hmacKey;
+            using (SHA256 sha = SHA256.Create())
+            {
+                aesKey = sha.ComputeHash(Encoding.UTF8.GetBytes("SR_TRANSIT_AES_V1::" + pw));
+                hmacKey = sha.ComputeHash(Encoding.UTF8.GetBytes("SR_TRANSIT_HMAC_V1::" + pw));
+            }
+
+            int payloadLen = packet.Length - 32;
+            byte[] expectedMac;
+            using (HMACSHA256 hmac = new HMACSHA256(hmacKey))
+            {
+                expectedMac = hmac.ComputeHash(packet, 0, payloadLen);
+            }
+            int diff = 0;
+            for (int i = 0; i < 32; i++)
+            {
+                diff |= (packet[payloadLen + i] ^ expectedMac[i]);
+            }
+            if (diff != 0) return null;
+
+            byte[] iv = new byte[16];
+            Buffer.BlockCopy(packet, 4, iv, 0, 16);
+            int cipherLen = payloadLen - 20;
+
+            using (AesManaged aes = new AesManaged())
+            {
+                aes.KeySize = 256;
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                aes.Key = aesKey;
+                aes.IV = iv;
+                using (MemoryStream ms = new MemoryStream())
+                using (CryptoStream cs = new CryptoStream(ms, aes.CreateDecryptor(), CryptoStreamMode.Write))
+                {
+                    cs.Write(packet, 20, cipherLen);
+                    cs.FlushFinalBlock();
+                    return ms.ToArray();
+                }
+            }
+        }
 
         public static TimeSpan GetRandomSyncInterval(Random rng)
         {
@@ -42,6 +174,112 @@ namespace MouseAndKeyCounter.Services
         public SyncService()
         {
             LastSyncStatus = "Waiting for initial sync";
+            EffectiveAcceptData = true;
+            EffectiveAcceptTracking = true;
+            EffectiveAcceptScreenshots = true;
+        }
+
+        public void RecordUrlPolicy(string baseUrl, RemoteClientPolicy pol)
+        {
+            if (string.IsNullOrEmpty(baseUrl) || pol == null) return;
+            lock (_stateLock)
+            {
+                _policiesByUrl[baseUrl.TrimEnd('/')] = pol;
+                RecomputeAggregatePolicyLocked();
+            }
+        }
+
+        public void RecordUrlOffline(string baseUrl)
+        {
+            if (string.IsNullOrEmpty(baseUrl)) return;
+            lock (_stateLock)
+            {
+                RemoteClientPolicy existing;
+                if (_policiesByUrl.TryGetValue(baseUrl.TrimEnd('/'), out existing))
+                {
+                    existing.Online = false;
+                }
+                else
+                {
+                    _policiesByUrl[baseUrl.TrimEnd('/')] = new RemoteClientPolicy { Online = false };
+                }
+                RecomputeAggregatePolicyLocked();
+            }
+        }
+
+        private void RecomputeAggregatePolicyLocked()
+        {
+            bool anyOnline = false;
+            bool anyData = false;
+            bool anyTrack = false;
+            bool anyShots = false;
+            foreach (RemoteClientPolicy p in _policiesByUrl.Values)
+            {
+                if (p.Online) anyOnline = true;
+                if (p.AcceptData) anyData = true;
+                if (p.AcceptData && p.AcceptTracking) anyTrack = true;
+                if (p.AcceptData && p.AcceptScreenshots) anyShots = true;
+            }
+            if (_policiesByUrl.Count == 0)
+            {
+                anyData = true;
+                anyTrack = true;
+                anyShots = true;
+            }
+            AnyEndpointOnline = anyOnline;
+            EffectiveAcceptData = anyData;
+            EffectiveAcceptTracking = anyTrack;
+            EffectiveAcceptScreenshots = anyShots;
+        }
+
+        public bool IsTrackingAllowedForUrl(string baseUrl)
+        {
+            if (string.IsNullOrEmpty(baseUrl)) return true;
+            lock (_stateLock)
+            {
+                RemoteClientPolicy p;
+                if (_policiesByUrl.TryGetValue(baseUrl.TrimEnd('/'), out p))
+                {
+                    return p.AcceptData && p.AcceptTracking;
+                }
+                return true;
+            }
+        }
+
+        public bool IsScreenshotsAllowedForUrl(string baseUrl)
+        {
+            if (string.IsNullOrEmpty(baseUrl)) return true;
+            lock (_stateLock)
+            {
+                RemoteClientPolicy p;
+                if (_policiesByUrl.TryGetValue(baseUrl.TrimEnd('/'), out p))
+                {
+                    return p.AcceptData && p.AcceptScreenshots;
+                }
+                return true;
+            }
+        }
+
+        public RemoteClientPolicy GetCombinedSnapshotPolicy()
+        {
+            lock (_stateLock)
+            {
+                var snap = new RemoteClientPolicy
+                {
+                    Online = AnyEndpointOnline,
+                    AcceptData = EffectiveAcceptData,
+                    AcceptTracking = EffectiveAcceptTracking,
+                    AcceptScreenshots = EffectiveAcceptScreenshots,
+                    ScreenshotIntervalMinutes = 0,
+                    ScreenshotQuality = 0
+                };
+                foreach (RemoteClientPolicy p in _policiesByUrl.Values)
+                {
+                    if (p.ScreenshotIntervalMinutes > 0) snap.ScreenshotIntervalMinutes = p.ScreenshotIntervalMinutes;
+                    if (p.ScreenshotQuality > 0) snap.ScreenshotQuality = p.ScreenshotQuality;
+                }
+                return snap;
+            }
         }
 
         /// <summary>
@@ -142,7 +380,31 @@ namespace MouseAndKeyCounter.Services
             return serializer.Serialize(payload);
         }
 
-        public void TriggerBackgroundSync(string payloadJson, List<string> targetUrls, Action<bool, string> onCompleted = null, Action<int, int> onRemoteConfig = null)
+        public void TriggerBackgroundSync(
+            string payloadJson,
+            List<string> targetUrls,
+            Action<bool, string> onCompleted = null,
+            Action<int, int> onRemoteConfig = null)
+        {
+            TriggerBackgroundSync(null, null, null, null, payloadJson, targetUrls, ServerSyncConfig.DefaultTransitPassword, onCompleted, delegate(RemoteClientPolicy pol)
+            {
+                if (onRemoteConfig != null && pol != null && (pol.ScreenshotIntervalMinutes > 0 || pol.ScreenshotQuality > 0))
+                {
+                    onRemoteConfig(pol.ScreenshotIntervalMinutes, pol.ScreenshotQuality);
+                }
+            });
+        }
+
+        public void TriggerBackgroundSync(
+            string deviceId,
+            string installUser,
+            string winUser,
+            string machineName,
+            string payloadJson,
+            List<string> targetUrls,
+            string transitPassword,
+            Action<bool, string> onCompleted = null,
+            Action<RemoteClientPolicy> onPolicyUpdated = null)
         {
             if (string.IsNullOrEmpty(payloadJson) || targetUrls == null || targetUrls.Count == 0) return;
 
@@ -156,31 +418,60 @@ namespace MouseAndKeyCounter.Services
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 int okCount = 0;
+                int pausedCount = 0;
                 var errors = new List<string>();
-                int remoteInterval = 0;
-                int remoteQuality = 0;
 
                 try
                 {
-                    byte[] bodyBytes = Encoding.UTF8.GetBytes(payloadJson);
+                    byte[] utf8Bytes = Encoding.UTF8.GetBytes(payloadJson);
+                    byte[] encryptedBytes = EncryptTransitBytes(utf8Bytes, transitPassword);
 
                     foreach (string baseUrl in targetUrls)
                     {
+                        bool allowedToSendTracking = IsTrackingAllowedForUrl(baseUrl);
+                        if (!allowedToSendTracking && !string.IsNullOrEmpty(deviceId))
+                        {
+                            // Poll tiny config endpoint first when previously paused so we don't send heavy stats JSON
+                            RemoteClientPolicy polled = FetchClientConfigSingle(baseUrl, deviceId, installUser, winUser, machineName);
+                            if (polled != null)
+                            {
+                                RecordUrlPolicy(baseUrl, polled);
+                                okCount++;
+                                if (!polled.AcceptData || !polled.AcceptTracking)
+                                {
+                                    pausedCount++;
+                                    continue;
+                                }
+                            }
+                            else
+                            {
+                                RecordUrlOffline(baseUrl);
+                                errors.Add(baseUrl + ": unreachable");
+                                continue;
+                            }
+                        }
+
                         string endpoint = baseUrl.TrimEnd('/') + "/api/sync";
                         string err;
                         string respBody;
-                        if (PostJson(endpoint, bodyBytes, out err, out respBody))
+                        if (PostEncryptedJson(endpoint, encryptedBytes, out err, out respBody))
                         {
                             okCount++;
-                            int rInt, rQual;
-                            if (TryExtractRemoteScreenshotConfig(respBody, out rInt, out rQual))
+                            RemoteClientPolicy parsedPol;
+                            if (TryExtractRemotePolicy(respBody, out parsedPol))
                             {
-                                remoteInterval = rInt;
-                                remoteQuality = rQual;
+                                parsedPol.Online = true;
+                                RecordUrlPolicy(baseUrl, parsedPol);
+                                if (!parsedPol.AcceptData || !parsedPol.AcceptTracking) pausedCount++;
+                            }
+                            else
+                            {
+                                RecordUrlPolicy(baseUrl, new RemoteClientPolicy { Online = true });
                             }
                         }
                         else
                         {
+                            RecordUrlOffline(baseUrl);
                             errors.Add(baseUrl + ": " + err);
                         }
                     }
@@ -189,19 +480,21 @@ namespace MouseAndKeyCounter.Services
                     if (anySuccess)
                     {
                         LastSuccessSyncLocal = DateTime.Now;
-                        if (okCount == targetUrls.Count)
+                        if (pausedCount == targetUrls.Count)
+                            LastSyncStatus = string.Format("Connected · Paused by server ({0}/{1})", okCount, targetUrls.Count);
+                        else if (okCount == targetUrls.Count)
                             LastSyncStatus = string.Format("Synced ({0}/{1}) at {2:HH:mm:ss}", okCount, targetUrls.Count, DateTime.Now);
                         else
                             LastSyncStatus = string.Format("Partial sync ({0}/{1}) at {2:HH:mm:ss}", okCount, targetUrls.Count, DateTime.Now);
-
-                        if (onRemoteConfig != null && (remoteInterval > 0 || remoteQuality > 0))
-                        {
-                            onRemoteConfig(remoteInterval, remoteQuality);
-                        }
                     }
                     else
                     {
                         LastSyncStatus = "Sync offline / unreachable (" + string.Join("; ", errors.ToArray()) + ")";
+                    }
+
+                    if (onPolicyUpdated != null)
+                    {
+                        onPolicyUpdated(GetCombinedSnapshotPolicy());
                     }
 
                     if (onCompleted != null)
@@ -212,6 +505,7 @@ namespace MouseAndKeyCounter.Services
                 catch (Exception ex)
                 {
                     LastSyncStatus = "Sync error: " + ex.Message;
+                    if (onPolicyUpdated != null) onPolicyUpdated(GetCombinedSnapshotPolicy());
                     if (onCompleted != null) onCompleted(false, LastSyncStatus);
                 }
                 finally
@@ -224,6 +518,77 @@ namespace MouseAndKeyCounter.Services
             });
         }
 
+        public static RemoteClientPolicy FetchClientConfigSingle(
+            string baseUrl,
+            string deviceId,
+            string installUser,
+            string winUser,
+            string machineName)
+        {
+            if (string.IsNullOrEmpty(baseUrl)) return null;
+            try
+            {
+                StringBuilder qs = new StringBuilder();
+                qs.Append(baseUrl.TrimEnd('/')).Append("/api/client-config");
+                if (!string.IsNullOrEmpty(deviceId))
+                {
+                    qs.Append("?deviceId=").Append(Uri.EscapeDataString(deviceId));
+                    if (!string.IsNullOrEmpty(installUser)) qs.Append("&installUsername=").Append(Uri.EscapeDataString(installUser));
+                    if (!string.IsNullOrEmpty(winUser)) qs.Append("&winUser=").Append(Uri.EscapeDataString(winUser));
+                    if (!string.IsNullOrEmpty(machineName)) qs.Append("&machineName=").Append(Uri.EscapeDataString(machineName));
+                }
+
+                var req = (HttpWebRequest)WebRequest.Create(qs.ToString());
+                req.Method = "GET";
+                req.Timeout = 6000;
+                req.ReadWriteTimeout = 6000;
+                req.UserAgent = "SystemRecorder/2.0";
+
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    string text = sr.ReadToEnd();
+                    RemoteClientPolicy pol;
+                    if (TryExtractRemotePolicy(text, out pol))
+                    {
+                        pol.Online = true;
+                        return pol;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public void FetchAllClientConfigsAsync(
+            string deviceId,
+            string installUser,
+            string winUser,
+            string machineName,
+            List<string> targetUrls,
+            Action<RemoteClientPolicy> onPolicyUpdated)
+        {
+            if (targetUrls == null || targetUrls.Count == 0) return;
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                for (int i = 0; i < targetUrls.Count; i++)
+                {
+                    string u = targetUrls[i];
+                    RemoteClientPolicy p = FetchClientConfigSingle(u, deviceId, installUser, winUser, machineName);
+                    if (p != null)
+                        RecordUrlPolicy(u, p);
+                    else
+                        RecordUrlOffline(u);
+                }
+
+                if (onPolicyUpdated != null)
+                {
+                    onPolicyUpdated(GetCombinedSnapshotPolicy());
+                }
+            });
+        }
+
         public static void FetchClientConfigAsync(List<string> targetUrls, Action<int, int> onRemoteConfig)
         {
             if (targetUrls == null || targetUrls.Count == 0 || onRemoteConfig == null) return;
@@ -232,37 +597,19 @@ namespace MouseAndKeyCounter.Services
             {
                 for (int i = 0; i < targetUrls.Count; i++)
                 {
-                    try
+                    RemoteClientPolicy p = FetchClientConfigSingle(targetUrls[i], null, null, null, null);
+                    if (p != null && (p.ScreenshotIntervalMinutes > 0 || p.ScreenshotQuality > 0))
                     {
-                        string baseUrl = targetUrls[i];
-                        if (string.IsNullOrEmpty(baseUrl)) continue;
-                        var req = (HttpWebRequest)WebRequest.Create(baseUrl.TrimEnd('/') + "/api/client-config");
-                        req.Method = "GET";
-                        req.Timeout = 6000;
-                        req.ReadWriteTimeout = 6000;
-                        req.UserAgent = "SystemRecorder/2.0";
-
-                        using (var resp = (HttpWebResponse)req.GetResponse())
-                        using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                        {
-                            string text = sr.ReadToEnd();
-                            int rInt, rQual;
-                            if (TryExtractRemoteScreenshotConfig(text, out rInt, out rQual))
-                            {
-                                onRemoteConfig(rInt, rQual);
-                                return;
-                            }
-                        }
+                        onRemoteConfig(p.ScreenshotIntervalMinutes, p.ScreenshotQuality);
+                        return;
                     }
-                    catch { }
                 }
             });
         }
 
-        public static bool TryExtractRemoteScreenshotConfig(string jsonBody, out int intervalMinutes, out int quality)
+        public static bool TryExtractRemotePolicy(string jsonBody, out RemoteClientPolicy policy)
         {
-            intervalMinutes = 0;
-            quality = 0;
+            policy = null;
             if (string.IsNullOrWhiteSpace(jsonBody)) return false;
 
             try
@@ -282,14 +629,31 @@ namespace MouseAndKeyCounter.Services
                     cfg = root;
                 }
 
+                RemoteClientPolicy p = new RemoteClientPolicy();
                 bool found = false;
                 object valObj;
+
+                if (cfg.TryGetValue("acceptData", out valObj) && valObj != null)
+                {
+                    bool b;
+                    if (bool.TryParse(valObj.ToString(), out b)) { p.AcceptData = b; found = true; }
+                }
+                if (cfg.TryGetValue("acceptTracking", out valObj) && valObj != null)
+                {
+                    bool b;
+                    if (bool.TryParse(valObj.ToString(), out b)) { p.AcceptTracking = b; found = true; }
+                }
+                if (cfg.TryGetValue("acceptScreenshots", out valObj) && valObj != null)
+                {
+                    bool b;
+                    if (bool.TryParse(valObj.ToString(), out b)) { p.AcceptScreenshots = b; found = true; }
+                }
                 if (cfg.TryGetValue("screenshotIntervalMinutes", out valObj) && valObj != null)
                 {
                     int parsedInt;
                     if (int.TryParse(valObj.ToString(), out parsedInt) && parsedInt >= 1 && parsedInt <= 1440)
                     {
-                        intervalMinutes = parsedInt;
+                        p.ScreenshotIntervalMinutes = parsedInt;
                         found = true;
                     }
                 }
@@ -298,16 +662,36 @@ namespace MouseAndKeyCounter.Services
                     int parsedQual;
                     if (int.TryParse(valObj.ToString(), out parsedQual) && parsedQual >= 5 && parsedQual <= 100)
                     {
-                        quality = parsedQual;
+                        p.ScreenshotQuality = parsedQual;
                         found = true;
                     }
                 }
-                return found;
+
+                if (found)
+                {
+                    policy = p;
+                    return true;
+                }
+                return false;
             }
             catch
             {
                 return false;
             }
+        }
+
+        public static bool TryExtractRemoteScreenshotConfig(string jsonBody, out int intervalMinutes, out int quality)
+        {
+            intervalMinutes = 0;
+            quality = 0;
+            RemoteClientPolicy p;
+            if (TryExtractRemotePolicy(jsonBody, out p) && p != null)
+            {
+                intervalMinutes = p.ScreenshotIntervalMinutes;
+                quality = p.ScreenshotQuality;
+                return intervalMinutes > 0 || quality > 0;
+            }
+            return false;
         }
 
         public static void TestHealthAsync(string rawUrl, Action<bool, string> onResult)
@@ -346,7 +730,7 @@ namespace MouseAndKeyCounter.Services
             });
         }
 
-        private static bool PostJson(string endpointUrl, byte[] utf8Payload, out string error, out string responseBody)
+        private static bool PostEncryptedJson(string endpointUrl, byte[] bodyBytes, out string error, out string responseBody)
         {
             error = null;
             responseBody = null;
@@ -354,15 +738,16 @@ namespace MouseAndKeyCounter.Services
             {
                 var req = (HttpWebRequest)WebRequest.Create(endpointUrl);
                 req.Method = "POST";
-                req.ContentType = "application/json; charset=utf-8";
-                req.ContentLength = utf8Payload.Length;
+                req.ContentType = "application/octet-stream";
+                req.Headers["X-SR-Encrypted"] = "1";
+                req.ContentLength = bodyBytes.Length;
                 req.Timeout = 7000;
                 req.ReadWriteTimeout = 7000;
                 req.UserAgent = "SystemRecorder/2.0";
 
                 using (var reqStream = req.GetRequestStream())
                 {
-                    reqStream.Write(utf8Payload, 0, utf8Payload.Length);
+                    reqStream.Write(bodyBytes, 0, bodyBytes.Length);
                 }
 
                 using (var resp = (HttpWebResponse)req.GetResponse())

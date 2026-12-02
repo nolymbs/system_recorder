@@ -8,6 +8,9 @@ services:
     environment:
       - ADMIN_USERNAME=admin
       - ADMIN_PASSWORD=changeme123
+      - UPLOAD_ENCRYPTION_PASSWORD=SystemRecorderTransitKey2026
+      - DEFAULT_ACCEPT_DATA=true
+      - REQUIRE_TRANSIT_ENCRYPTION=false
       - DB_PATH=/app/data/system_recorder.db
       - CONFIG_PATH=/app/config
       - PORT=8033

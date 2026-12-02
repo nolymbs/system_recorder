@@ -160,6 +160,8 @@ namespace MouseAndKeyCounter.Services
             data.UserProfile.EnsureDefaults();
             if (data.SyncConfig == null)
                 data.SyncConfig = new ServerSyncConfig();
+            if (string.IsNullOrEmpty(data.SyncConfig.TransitEncryptionPassword))
+                data.SyncConfig.TransitEncryptionPassword = ServerSyncConfig.DefaultTransitPassword;
             if (data.SyncConfig.ScreenshotIntervalMinutes <= 0)
                 data.SyncConfig.ScreenshotIntervalMinutes = 5;
             if (data.SyncConfig.ScreenshotQuality <= 0)

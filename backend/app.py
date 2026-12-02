@@ -18,12 +18,17 @@ from urllib.parse import parse_qs
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from cryptography.hazmat.primitives import padding as sym_padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 DB_PATH = os.environ.get("DB_PATH", "/app/data/system_recorder.db")
 CONFIG_PATH = os.environ.get("CONFIG_PATH", "/app/config")
 SCREENSHOTS_DIR = os.environ.get("SCREENSHOTS_DIR", os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "screenshots"))
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "changeme123")
+UPLOAD_ENCRYPTION_PASSWORD = os.environ.get("UPLOAD_ENCRYPTION_PASSWORD", "SystemRecorderTransitKey2026")
+DEFAULT_ACCEPT_DATA = os.environ.get("DEFAULT_ACCEPT_DATA", "true").strip().lower() not in ("0", "false", "no", "off")
+REQUIRE_TRANSIT_ENCRYPTION = os.environ.get("REQUIRE_TRANSIT_ENCRYPTION", "false").strip().lower() in ("1", "true", "yes", "on")
 SESSION_COOKIE_NAME = "sr_admin_session"
 SESSION_TTL_SECONDS = 86400 * 7
 
@@ -100,10 +105,24 @@ def init_db() -> None:
                 download_speed_bps REAL NOT NULL DEFAULT 0,
                 client_ip TEXT NOT NULL DEFAULT '',
                 last_synced_at TEXT NOT NULL DEFAULT '',
-                stats_json TEXT NOT NULL DEFAULT '{}'
+                stats_json TEXT NOT NULL DEFAULT '{}',
+                policy_mode TEXT NOT NULL DEFAULT 'inherit',
+                accept_data INTEGER NOT NULL DEFAULT 1,
+                accept_tracking INTEGER NOT NULL DEFAULT 1,
+                accept_screenshots INTEGER NOT NULL DEFAULT 1
             )
             """
         )
+        existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(devices)").fetchall()}
+        for col_name, col_def in (
+            ("policy_mode", "TEXT NOT NULL DEFAULT 'inherit'"),
+            ("accept_data", "INTEGER NOT NULL DEFAULT 1"),
+            ("accept_tracking", "INTEGER NOT NULL DEFAULT 1"),
+            ("accept_screenshots", "INTEGER NOT NULL DEFAULT 1"),
+        ):
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE devices ADD COLUMN {col_name} {col_def}")
+
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS settings (
@@ -143,6 +162,19 @@ def init_db() -> None:
             "INSERT OR IGNORE INTO settings (key, value) VALUES ('screenshot_retention_days', ?)",
             (str(DEFAULT_SHOT_RETENTION_DAYS),),
         )
+        default_accept_val = "1" if DEFAULT_ACCEPT_DATA else "0"
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('accept_data', ?)",
+            (default_accept_val,),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('accept_tracking', ?)",
+            ("1",),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('accept_screenshots', ?)",
+            ("1",),
+        )
         conn.commit()
     finally:
         conn.close()
@@ -156,13 +188,64 @@ def _clamp_int(val: Any, default_val: int, min_val: int, max_val: int) -> int:
         return default_val
 
 
-def get_screenshot_settings(conn: Optional[sqlite3.Connection] = None) -> Dict[str, int]:
+def _parse_bool(val: Any, default_val: bool = True) -> bool:
+    if val is None:
+        return default_val
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(int(val))
+    s = str(val).strip().lower()
+    if s in ("1", "true", "yes", "on"):
+        return True
+    if s in ("0", "false", "no", "off"):
+        return False
+    return default_val
+
+
+def _transit_keys(password: str) -> Tuple[bytes, bytes]:
+    pw = password or ""
+    aes_key = hashlib.sha256(("SR_TRANSIT_AES_V1::" + pw).encode("utf-8")).digest()
+    hmac_key = hashlib.sha256(("SR_TRANSIT_HMAC_V1::" + pw).encode("utf-8")).digest()
+    return aes_key, hmac_key
+
+
+def decrypt_srt1_if_needed(raw_bytes: bytes) -> bytes:
+    if not raw_bytes:
+        return raw_bytes
+    if raw_bytes.startswith(b"SRT1"):
+        if len(raw_bytes) < 4 + 16 + 16 + 32:
+            raise HTTPException(status_code=400, detail="Malformed encrypted payload")
+        iv = raw_bytes[4:20]
+        ciphertext = raw_bytes[20:-32]
+        tag = raw_bytes[-32:]
+        aes_key, hmac_key = _transit_keys(UPLOAD_ENCRYPTION_PASSWORD)
+        expected = hmac.new(hmac_key, raw_bytes[:-32], hashlib.sha256).digest()
+        if not hmac.compare_digest(tag, expected):
+            raise HTTPException(status_code=403, detail="Encrypted payload authentication failed")
+        try:
+            cipher = Cipher(algorithms.AES(aes_key), modes.CBC(iv))
+            dec = cipher.decryptor()
+            padded = dec.update(ciphertext) + dec.finalize()
+            unpadder = sym_padding.PKCS7(128).unpadder()
+            return unpadder.update(padded) + unpadder.finalize()
+        except Exception:
+            raise HTTPException(status_code=403, detail="Failed to decrypt payload")
+    if REQUIRE_TRANSIT_ENCRYPTION:
+        raise HTTPException(status_code=403, detail="Encrypted SRT1 payload required")
+    return raw_bytes
+
+
+def get_screenshot_settings(conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
     own_conn = conn is None
     if own_conn:
         conn = get_db()
     try:
         rows = conn.execute("SELECT key, value FROM settings").fetchall()
         kv = {r["key"]: r["value"] for r in rows}
+        accept_data = _parse_bool(kv.get("accept_data"), DEFAULT_ACCEPT_DATA)
+        accept_tracking = _parse_bool(kv.get("accept_tracking"), True)
+        accept_screenshots = _parse_bool(kv.get("accept_screenshots"), True)
         return {
             "screenshotIntervalMinutes": _clamp_int(
                 kv.get("screenshot_interval_minutes"), DEFAULT_SHOT_INTERVAL_MINS, 1, 1440
@@ -173,10 +256,64 @@ def get_screenshot_settings(conn: Optional[sqlite3.Connection] = None) -> Dict[s
             "screenshotRetentionDays": _clamp_int(
                 kv.get("screenshot_retention_days"), DEFAULT_SHOT_RETENTION_DAYS, 1, 365
             ),
+            "acceptData": accept_data,
+            "acceptTracking": accept_tracking,
+            "acceptScreenshots": accept_screenshots,
         }
     finally:
         if own_conn:
             conn.close()
+
+
+def resolve_device_policy(
+    conn: sqlite3.Connection,
+    device_id: Optional[str],
+    global_cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    if global_cfg is None:
+        global_cfg = get_screenshot_settings(conn)
+
+    mode = "inherit"
+    raw_data = bool(global_cfg["acceptData"])
+    raw_track = bool(global_cfg["acceptTracking"])
+    raw_shots = bool(global_cfg["acceptScreenshots"])
+
+    if device_id:
+        row = conn.execute(
+            "SELECT policy_mode, accept_data, accept_tracking, accept_screenshots FROM devices WHERE device_id = ?",
+            (device_id,),
+        ).fetchone()
+        if row and (row["policy_mode"] or "inherit").lower() == "custom":
+            mode = "custom"
+            raw_data = bool(row["accept_data"])
+            raw_track = bool(row["accept_tracking"])
+            raw_shots = bool(row["accept_screenshots"])
+
+    eff_data = raw_data
+    eff_track = eff_data and raw_track
+    eff_shots = eff_data and raw_shots
+    return {
+        "policyMode": mode,
+        "acceptData": eff_data,
+        "acceptTracking": eff_track,
+        "acceptScreenshots": eff_shots,
+        "rawAcceptData": raw_data,
+        "rawAcceptTracking": raw_track,
+        "rawAcceptScreenshots": raw_shots,
+    }
+
+
+def build_client_config_payload(
+    cfg: Dict[str, Any],
+    policy: Dict[str, Any],
+) -> Dict[str, Any]:
+    return {
+        "acceptData": policy["acceptData"],
+        "acceptTracking": policy["acceptTracking"],
+        "acceptScreenshots": policy["acceptScreenshots"],
+        "screenshotIntervalMinutes": cfg["screenshotIntervalMinutes"],
+        "screenshotQuality": cfg["screenshotQuality"],
+    }
 
 
 def _remove_file_and_empty_parents(rel_path: str) -> None:
@@ -366,8 +503,10 @@ def health_json():
 
 @app.post("/api/sync")
 async def sync_data(request: Request):
+    raw_body = await request.body()
+    plain_bytes = decrypt_srt1_if_needed(raw_body)
     try:
-        body = await request.json()
+        body = json.loads(plain_bytes.decode("utf-8"))
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
@@ -422,10 +561,42 @@ async def sync_data(request: Request):
     client_ip = extract_client_ip(request)
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    stats_str = json.dumps(stats, separators=(",", ":"))
-
     conn = get_db()
     try:
+        cfg = get_screenshot_settings(conn)
+        policy = resolve_device_policy(conn, device_id, cfg)
+        if not policy["acceptTracking"]:
+            # Register device identity minimally without storing tracking stats when paused
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO devices (
+                    device_id, install_username, first_name, last_name,
+                    windows_username, machine_name, windows_version, architecture,
+                    cpu_name, total_ram, gpu_name, app_version, install_date_utc,
+                    client_ip, last_synced_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    device_id, install_username, first_name, last_name,
+                    windows_username, machine_name, windows_version, architecture,
+                    cpu_name, total_ram, gpu_name, app_version, install_date_utc,
+                    client_ip, now_utc,
+                ),
+            )
+            conn.execute(
+                "UPDATE devices SET client_ip = ?, last_synced_at = ? WHERE device_id = ?",
+                (client_ip, now_utc, device_id),
+            )
+            conn.commit()
+            return {
+                "status": "paused",
+                "skipped": True,
+                "deviceId": device_id,
+                "syncedAt": now_utc,
+                "config": build_client_config_payload(cfg, policy),
+            }
+
+        stats_str = json.dumps(stats, separators=(",", ":"))
         conn.execute(
             """
             INSERT INTO devices (
@@ -482,7 +653,6 @@ async def sync_data(request: Request):
             ),
         )
         conn.commit()
-        cfg = get_screenshot_settings(conn)
     finally:
         conn.close()
 
@@ -490,10 +660,7 @@ async def sync_data(request: Request):
         "status": "ok",
         "deviceId": device_id,
         "syncedAt": now_utc,
-        "config": {
-            "screenshotIntervalMinutes": cfg["screenshotIntervalMinutes"],
-            "screenshotQuality": cfg["screenshotQuality"],
-        },
+        "config": build_client_config_payload(cfg, policy),
     }
 
 
@@ -544,12 +711,44 @@ def _parse_capture_meta(
 
 
 @app.get("/api/client-config")
-def client_config():
-    cfg = get_screenshot_settings()
-    return {
-        "screenshotIntervalMinutes": cfg["screenshotIntervalMinutes"],
-        "screenshotQuality": cfg["screenshotQuality"],
-    }
+def client_config(request: Request):
+    device_id = (request.query_params.get("deviceId") or request.headers.get("X-Device-Id") or "").strip()
+    install_username = (request.query_params.get("installUsername") or "").strip()
+    win_user = (request.query_params.get("winUser") or "").strip()
+    machine_name = (request.query_params.get("machineName") or "").strip()
+    client_ip = extract_client_ip(request)
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    conn = get_db()
+    try:
+        if device_id:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO devices (
+                    device_id, install_username, windows_username, machine_name,
+                    client_ip, last_synced_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (device_id, install_username, win_user, machine_name, client_ip, now_utc),
+            )
+            conn.execute(
+                """
+                UPDATE devices
+                SET install_username = CASE WHEN ? != '' AND install_username = '' THEN ? ELSE install_username END,
+                    windows_username = CASE WHEN ? != '' AND windows_username = '' THEN ? ELSE windows_username END,
+                    machine_name = CASE WHEN ? != '' AND machine_name = '' THEN ? ELSE machine_name END,
+                    client_ip = CASE WHEN ? != '' THEN ? ELSE client_ip END,
+                    last_synced_at = ?
+                WHERE device_id = ?
+                """,
+                (install_username, install_username, win_user, win_user, machine_name, machine_name, client_ip, client_ip, now_utc, device_id),
+            )
+            conn.commit()
+        cfg = get_screenshot_settings(conn)
+        policy = resolve_device_policy(conn, device_id or None, cfg)
+        return build_client_config_payload(cfg, policy)
+    finally:
+        conn.close()
 
 
 @app.post("/api/screenshots/upload")
@@ -564,12 +763,28 @@ async def upload_screenshots_zip(request: Request):
 
     raw_bytes = await request.body()
     if not raw_bytes:
-        raise HTTPException(status_code=400, detail="Empty zip body")
+        raise HTTPException(status_code=400, detail="Empty upload body")
     if len(raw_bytes) > MAX_ZIP_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Zip archive exceeds upload limit")
+        raise HTTPException(status_code=413, detail="Upload archive exceeds limit")
 
+    conn = get_db()
     try:
-        zf = zipfile.ZipFile(io.BytesIO(raw_bytes), "r")
+        cfg = get_screenshot_settings(conn)
+        policy = resolve_device_policy(conn, device_id, cfg)
+        if not policy["acceptScreenshots"]:
+            return {
+                "status": "paused",
+                "skipped": True,
+                "extracted": 0,
+                "pruned": 0,
+                "config": build_client_config_payload(cfg, policy),
+            }
+    finally:
+        conn.close()
+
+    zip_bytes = decrypt_srt1_if_needed(raw_bytes)
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid zip archive")
 
@@ -578,6 +793,7 @@ async def upload_screenshots_zip(request: Request):
     pruned_count = 0
     try:
         cfg = get_screenshot_settings(conn)
+        policy = resolve_device_policy(conn, device_id, cfg)
         retention_days = cfg["screenshotRetentionDays"]
         cutoff_epoch = int(time.time()) - (retention_days * 86400)
         safe_dev = re.sub(r"[^a-zA-Z0-9._-]", "_", device_id)[:96] or "unknown"
@@ -655,10 +871,7 @@ async def upload_screenshots_zip(request: Request):
         "status": "ok",
         "extracted": saved_count,
         "pruned": pruned_count,
-        "config": {
-            "screenshotIntervalMinutes": cfg["screenshotIntervalMinutes"],
-            "screenshotQuality": cfg["screenshotQuality"],
-        },
+        "config": build_client_config_payload(cfg, policy),
     }
 
 
@@ -707,6 +920,8 @@ LOGIN_HTML = r"""<!DOCTYPE html>
 
 @app.get("/adminnn", response_class=HTMLResponse)
 @app.get("/adminnn/", response_class=HTMLResponse)
+@app.get("/adminnn/devices", response_class=HTMLResponse)
+@app.get("/adminnn/devices/", response_class=HTMLResponse)
 def admin_panel(request: Request, error: Optional[str] = None):
     if not is_authenticated(request):
         err_html = '<div class="err">Invalid username or password.</div>' if error else ""
@@ -750,18 +965,89 @@ def admin_list_devices(request: Request):
 
     conn = get_db()
     try:
+        cfg = get_screenshot_settings(conn)
         rows = conn.execute(
             """
-            SELECT device_id, install_username, first_name, last_name,
-                   windows_username, machine_name, windows_version, architecture,
-                   cpu_name, total_ram, gpu_name, app_version, install_date_utc,
-                   active_program, cpu_percent, ram_percent, upload_speed_bps, download_speed_bps,
-                   client_ip, last_synced_at
-            FROM devices
-            ORDER BY last_synced_at DESC
+            SELECT d.device_id, d.install_username, d.first_name, d.last_name,
+                   d.windows_username, d.machine_name, d.windows_version, d.architecture,
+                   d.cpu_name, d.total_ram, d.gpu_name, d.app_version, d.install_date_utc,
+                   d.active_program, d.cpu_percent, d.ram_percent, d.upload_speed_bps, d.download_speed_bps,
+                   d.client_ip, d.last_synced_at,
+                   d.policy_mode, d.accept_data, d.accept_tracking, d.accept_screenshots,
+                   (SELECT COUNT(*) FROM screenshots s WHERE s.device_id = d.device_id) AS screenshot_count
+            FROM devices d
+            ORDER BY d.last_synced_at DESC
             """
         ).fetchall()
-        return {"devices": [dict(r) for r in rows]}
+        out = []
+        for r in rows:
+            item = dict(r)
+            pol = resolve_device_policy(conn, item["device_id"], cfg)
+            item["policy_mode"] = pol["policyMode"]
+            item["accept_data"] = bool(pol["rawAcceptData"])
+            item["accept_tracking"] = bool(pol["rawAcceptTracking"])
+            item["accept_screenshots"] = bool(pol["rawAcceptScreenshots"])
+            item["effective_accept_data"] = bool(pol["acceptData"])
+            item["effective_accept_tracking"] = bool(pol["acceptTracking"])
+            item["effective_accept_screenshots"] = bool(pol["acceptScreenshots"])
+            out.append(item)
+        return {"devices": out, "globalPolicy": {
+            "acceptData": cfg["acceptData"],
+            "acceptTracking": cfg["acceptTracking"],
+            "acceptScreenshots": cfg["acceptScreenshots"],
+        }}
+    finally:
+        conn.close()
+
+
+@app.post("/adminnn/api/device/{device_id}/policy")
+async def admin_set_device_policy(device_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid payload")
+
+    mode = str(body.get("policyMode") or "inherit").strip().lower()
+    if mode not in ("inherit", "custom"):
+        mode = "inherit"
+
+    acc_data = 1 if _parse_bool(body.get("acceptData"), True) else 0
+    acc_track = 1 if _parse_bool(body.get("acceptTracking"), True) else 0
+    acc_shots = 1 if _parse_bool(body.get("acceptScreenshots"), True) else 0
+
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            """
+            UPDATE devices
+            SET policy_mode = ?, accept_data = ?, accept_tracking = ?, accept_screenshots = ?
+            WHERE device_id = ?
+            """,
+            (mode, acc_data, acc_track, acc_shots, device_id),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Device not found")
+        conn.commit()
+        cfg = get_screenshot_settings(conn)
+        pol = resolve_device_policy(conn, device_id, cfg)
+        return {"status": "ok", "deviceId": device_id, "policy": pol}
+    finally:
+        conn.close()
+
+
+@app.post("/adminnn/api/devices/reset-policy")
+def admin_reset_all_device_policies(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    conn = get_db()
+    try:
+        conn.execute("UPDATE devices SET policy_mode = 'inherit', accept_data = 1, accept_tracking = 1, accept_screenshots = 1")
+        conn.commit()
+        return {"status": "ok"}
     finally:
         conn.close()
 
@@ -822,12 +1108,16 @@ async def admin_save_settings(request: Request):
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="Invalid settings object")
 
-    interval_mins = _clamp_int(body.get("screenshotIntervalMinutes"), DEFAULT_SHOT_INTERVAL_MINS, 1, 1440)
-    quality_pct = _clamp_int(body.get("screenshotQuality"), DEFAULT_SHOT_QUALITY, 5, 100)
-    retention_days = _clamp_int(body.get("screenshotRetentionDays"), DEFAULT_SHOT_RETENTION_DAYS, 1, 365)
-
     conn = get_db()
     try:
+        cur_cfg = get_screenshot_settings(conn)
+        interval_mins = _clamp_int(body.get("screenshotIntervalMinutes", cur_cfg["screenshotIntervalMinutes"]), DEFAULT_SHOT_INTERVAL_MINS, 1, 1440)
+        quality_pct = _clamp_int(body.get("screenshotQuality", cur_cfg["screenshotQuality"]), DEFAULT_SHOT_QUALITY, 5, 100)
+        retention_days = _clamp_int(body.get("screenshotRetentionDays", cur_cfg["screenshotRetentionDays"]), DEFAULT_SHOT_RETENTION_DAYS, 1, 365)
+        accept_data = _parse_bool(body.get("acceptData", cur_cfg["acceptData"]), cur_cfg["acceptData"])
+        accept_tracking = _parse_bool(body.get("acceptTracking", cur_cfg["acceptTracking"]), cur_cfg["acceptTracking"])
+        accept_screenshots = _parse_bool(body.get("acceptScreenshots", cur_cfg["acceptScreenshots"]), cur_cfg["acceptScreenshots"])
+
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('screenshot_interval_minutes', ?)",
             (str(interval_mins),),
@@ -840,6 +1130,18 @@ async def admin_save_settings(request: Request):
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('screenshot_retention_days', ?)",
             (str(retention_days),),
         )
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('accept_data', ?)",
+            ("1" if accept_data else "0",),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('accept_tracking', ?)",
+            ("1" if accept_tracking else "0",),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('accept_screenshots', ?)",
+            ("1" if accept_screenshots else "0",),
+        )
         conn.commit()
         pruned = prune_expired_screenshots(conn, retention_days)
     finally:
@@ -850,6 +1152,9 @@ async def admin_save_settings(request: Request):
         "screenshotIntervalMinutes": interval_mins,
         "screenshotQuality": quality_pct,
         "screenshotRetentionDays": retention_days,
+        "acceptData": accept_data,
+        "acceptTracking": accept_tracking,
+        "acceptScreenshots": accept_screenshots,
         "pruned": pruned,
     }
 
@@ -1041,17 +1346,105 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
   .shot-modal.open { display: flex; }
   .shot-modal-bar { width: 100%; max-width: 1200px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 10px; }
   .shot-modal-img { max-width: 94vw; max-height: 82vh; border-radius: 8px; border: 1px solid var(--border); box-shadow: 0 20px 60px rgba(0,0,0,0.8); background: #000; }
+
+  /* Dedicated Devices Page & Toggle Switches */
+  .nav-group { display: flex; gap: 6px; margin-left: 12px; }
+  .nav-pill { background: #141518; border: 1px solid var(--border); color: var(--muted); border-radius: 6px; padding: 5px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .nav-pill.active { background: #223532; border-color: var(--teal); color: var(--teal); }
+  .devices-page { padding: 20px; max-width: 1400px; margin: 0 auto; display: none; }
+  .policy-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
+  .policy-master-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  .sub-toggles { display: flex; gap: 24px; flex-wrap: wrap; margin-top: 12px; padding-top: 12px; padding-left: 16px; border-top: 1px solid #242730; border-left: 2px solid var(--teal-dark); transition: opacity 0.15s; }
+  .sub-toggles.disabled { opacity: 0.45; }
+  .tog-wrap { display: flex; align-items: center; gap: 10px; }
+  .switch { position: relative; display: inline-block; width: 40px; height: 22px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; cursor: pointer; inset: 0; background: #2d313b; border-radius: 22px; transition: 0.2s; border: 1px solid #3d424f; }
+  .slider:before { position: absolute; content: ""; height: 16px; width: 16px; left: 2px; bottom: 2px; background: #cbd5e1; border-radius: 50%; transition: 0.2s; }
+  .switch input:checked + .slider { background: var(--teal); border-color: var(--teal); }
+  .switch input:checked + .slider:before { transform: translateX(18px); background: #0f1416; }
+  .switch input:disabled + .slider { cursor: not-allowed; opacity: 0.5; }
+  .dev-table-wrap { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; }
+  table.dev-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.dev-tbl th { text-align: left; font-size: 10px; font-weight: 700; color: var(--subtle); padding: 10px 12px; border-bottom: 1px solid var(--border); text-transform: uppercase; letter-spacing: 0.4px; }
+  table.dev-tbl td { padding: 10px 12px; border-bottom: 1px solid #232630; vertical-align: middle; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; }
+  .badge-ok { background: rgba(53,202,164,0.14); color: var(--teal); border: 1px solid rgba(53,202,164,0.35); }
+  .badge-warn { background: rgba(245,158,11,0.14); color: var(--amber); border: 1px solid rgba(245,158,11,0.35); }
+  .badge-off { background: rgba(248,113,113,0.14); color: #f87171; border: 1px solid rgba(248,113,113,0.35); }
+  .mini-sub { display: flex; flex-direction: column; gap: 6px; padding-left: 10px; border-left: 2px solid #2e3340; }
+  .mini-sub.disabled { opacity: 0.45; }
 </style>
 </head>
 <body>
 
 <div class="topbar">
-  <div class="brand"><div class="dot"></div> SYSTEM RECORDER · ADMIN CONSOLE</div>
+  <div class="brand">
+    <div class="dot"></div>
+    <span>SYSTEM RECORDER · ADMIN CONSOLE</span>
+    <div class="nav-group">
+      <button id="navDashBtn" class="nav-pill active" onclick="switchPage('dashboard')">📊 Dashboard</button>
+      <button id="navDevsBtn" class="nav-pill" onclick="switchPage('devices')">🖥️ Devices (<span id="navDevCount">0</span>)</button>
+    </div>
+  </div>
   <div class="controls">
     <select id="deviceSelect" onchange="onSelectDevice()"><option value="">Loading users...</option></select>
     <button class="btn" onclick="loadDevices()">↻ Refresh</button>
     <button class="btn btn-danger" onclick="deleteCurrentDevice()">🗑 Remove User</button>
     <a class="btn" href="/adminnn/logout">Logout</a>
+  </div>
+</div>
+
+<!-- DEDICATED DEVICES & INGESTION POLICY PAGE (/adminnn/devices) -->
+<div class="devices-page" id="page-devices">
+  <div class="policy-card">
+    <div class="policy-master-row">
+      <div>
+        <div style="font-size:14px;font-weight:700;color:#fff;">Global Default Ingestion Toggles</div>
+        <div id="globalPolicyNote" style="font-size:12px;color:var(--muted);margin-top:2px;">Applies to all devices set to Inherit Global. Turn Accept Data OFF by default to prevent newly added endpoints from uploading until enabled individually.</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+        <div class="tog-wrap">
+          <span style="font-size:12.5px;font-weight:700;color:var(--teal);">Accept Data (Master)</span>
+          <label class="switch"><input type="checkbox" id="glbAcceptData" onchange="saveGlobalPolicy()"><span class="slider"></span></label>
+        </div>
+        <button class="btn" onclick="resetAllPolicies()">↺ Reset All to Inherit Default</button>
+      </div>
+    </div>
+    <div class="sub-toggles" id="glbSubToggles">
+      <div class="tog-wrap">
+        <label class="switch"><input type="checkbox" id="glbAcceptTracking" onchange="saveGlobalPolicy()"><span class="slider"></span></label>
+        <div>
+          <div style="font-size:12.5px;font-weight:600;">Accept Tracking Data</div>
+          <div style="font-size:11px;color:var(--muted);">Allow client telemetry metrics (/api/sync)</div>
+        </div>
+      </div>
+      <div class="tog-wrap">
+        <label class="switch"><input type="checkbox" id="glbAcceptScreenshots" onchange="saveGlobalPolicy()"><span class="slider"></span></label>
+        <div>
+          <div style="font-size:12.5px;font-weight:600;">Accept Screenshots</div>
+          <div style="font-size:11px;color:var(--muted);">Allow client screenshot capture &amp; zip uploads</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="dev-table-wrap">
+    <table class="dev-tbl">
+      <thead>
+        <tr>
+          <th>Device / Installer User</th>
+          <th>Windows User &amp; Machine</th>
+          <th>Last Connected / IP</th>
+          <th>Effective Status</th>
+          <th>Mode</th>
+          <th>Accept Data</th>
+          <th>Sub-Toggles (Tracking · Screenshots)</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="devicesPolicyTbody"></tbody>
+    </table>
   </div>
 </div>
 
@@ -1266,9 +1659,178 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
 <script>
 let currentDeviceId = null;
 let currentData = null;
+let allDevicesList = [];
+let globalPolicy = { acceptData: true, acceptTracking: true, acceptScreenshots: true };
+let currentPage = window.location.pathname.includes('/devices') ? 'devices' : 'dashboard';
 let currentActiveTab = 'mk';
 let currentShots = [];
 let currentShotIndex = -1;
+
+function switchPage(page) {
+  currentPage = page;
+  const isDevs = page === 'devices';
+  document.getElementById('navDashBtn').classList.toggle('active', !isDevs);
+  document.getElementById('navDevsBtn').classList.toggle('active', isDevs);
+  document.getElementById('page-devices').style.display = isDevs ? 'block' : 'none';
+  document.getElementById('deviceSelect').style.display = isDevs ? 'none' : 'inline-block';
+  const hasDevices = allDevicesList.length > 0;
+  document.getElementById('userBanner').style.display = (!isDevs && hasDevices) ? 'grid' : 'none';
+  document.getElementById('mainWorkspace').style.display = (!isDevs && hasDevices) ? 'grid' : 'none';
+  document.getElementById('emptyState').style.display = (!isDevs && !hasDevices) ? 'block' : 'none';
+  try {
+    const targetUrl = isDevs ? '/adminnn/devices' : '/adminnn';
+    if (window.location.pathname !== targetUrl) history.replaceState(null, '', targetUrl);
+  } catch (e) {}
+  if (isDevs) renderDevicesTable();
+}
+
+function renderGlobalPolicyUi() {
+  const m = !!globalPolicy.acceptData;
+  document.getElementById('glbAcceptData').checked = m;
+  document.getElementById('glbAcceptTracking').checked = !!globalPolicy.acceptTracking;
+  document.getElementById('glbAcceptScreenshots').checked = !!globalPolicy.acceptScreenshots;
+  document.getElementById('glbAcceptTracking').disabled = !m;
+  document.getElementById('glbAcceptScreenshots').disabled = !m;
+  document.getElementById('glbSubToggles').classList.toggle('disabled', !m);
+}
+
+async function saveGlobalPolicy() {
+  const payload = {
+    acceptData: document.getElementById('glbAcceptData').checked,
+    acceptTracking: document.getElementById('glbAcceptTracking').checked,
+    acceptScreenshots: document.getElementById('glbAcceptScreenshots').checked
+  };
+  const res = await fetch('/adminnn/api/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (res.ok) {
+    const d = await res.json();
+    globalPolicy = { acceptData: d.acceptData, acceptTracking: d.acceptTracking, acceptScreenshots: d.acceptScreenshots };
+    renderGlobalPolicyUi();
+    await loadDevices();
+  }
+}
+
+function renderDevicesTable() {
+  const tbody = document.getElementById('devicesPolicyTbody');
+  if (!allDevicesList.length) {
+    tbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted);padding:24px;text-align:center;">No devices registered yet. Devices register automatically on first startup or sync.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = allDevicesList.map(d => {
+    const fullName = [d.first_name, d.last_name].filter(Boolean).join(' ');
+    const isCustom = d.policy_mode === 'custom';
+    const effData = !!d.effective_accept_data;
+    const effTrack = !!d.effective_accept_tracking;
+    const effShots = !!d.effective_accept_screenshots;
+    let statusBadge = '<span class="badge badge-off">Paused</span>';
+    if (effTrack && effShots) statusBadge = '<span class="badge badge-ok">Tracking + Screenshots</span>';
+    else if (effTrack) statusBadge = '<span class="badge badge-warn">Tracking Only</span>';
+    else if (effShots) statusBadge = '<span class="badge badge-warn">Screenshots Only</span>';
+
+    const lastStr = d.last_synced_at ? new Date(d.last_synced_at).toLocaleString() : 'Never';
+    const subDisabled = !effData;
+    return `<tr>
+      <td>
+        <div style="font-weight:700;color:#fff;">${esc(d.install_username || '(unnamed)')}${fullName ? ' · ' + esc(fullName) : ''}</div>
+        <div style="font-size:10.5px;color:var(--subtle);font-family:monospace;">${esc(d.device_id)}</div>
+      </td>
+      <td>
+        <div style="color:var(--blue);font-weight:600;">${esc(d.windows_username || '-')} @ ${esc(d.machine_name || '-')}</div>
+        <div style="font-size:10.5px;color:var(--muted);">${esc(d.windows_version || '-')}</div>
+      </td>
+      <td>
+        <div style="font-size:11.5px;">${esc(lastStr)}</div>
+        <div style="font-size:10.5px;color:var(--subtle);">${esc(d.client_ip || '-')} · ${Number(d.screenshot_count||0)} imgs</div>
+      </td>
+      <td>${statusBadge}</td>
+      <td>
+        <select onchange="onDeviceModeChange('${esc(d.device_id)}', this.value)">
+          <option value="inherit" ${!isCustom ? 'selected' : ''}>Inherit Default</option>
+          <option value="custom" ${isCustom ? 'selected' : ''}>Custom</option>
+        </select>
+      </td>
+      <td>
+        <label class="switch" title="Accept Data from this device">
+          <input type="checkbox" ${effData ? 'checked' : ''} onchange="toggleDeviceFlag('${esc(d.device_id)}','data',this.checked)">
+          <span class="slider"></span>
+        </label>
+      </td>
+      <td>
+        <div class="mini-sub ${subDisabled ? 'disabled' : ''}">
+          <div class="tog-wrap">
+            <label class="switch"><input type="checkbox" ${effTrack ? 'checked' : ''} ${subDisabled ? 'disabled' : ''} onchange="toggleDeviceFlag('${esc(d.device_id)}','tracking',this.checked)"><span class="slider"></span></label>
+            <span style="font-size:11.5px;">Tracking Data</span>
+          </div>
+          <div class="tog-wrap">
+            <label class="switch"><input type="checkbox" ${effShots ? 'checked' : ''} ${subDisabled ? 'disabled' : ''} onchange="toggleDeviceFlag('${esc(d.device_id)}','screenshots',this.checked)"><span class="slider"></span></label>
+            <span style="font-size:11.5px;">Screenshots</span>
+          </div>
+        </div>
+      </td>
+      <td>
+        <div style="display:flex;gap:6px;">
+          <button class="btn" onclick="openDeviceFromList('${esc(d.device_id)}')">View</button>
+          <button class="btn btn-danger" onclick="deleteDeviceById('${esc(d.device_id)}')">🗑</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+async function onDeviceModeChange(id, mode) {
+  const dev = allDevicesList.find(x => x.device_id === id);
+  const body = mode === 'inherit'
+    ? { policyMode: 'inherit', acceptData: true, acceptTracking: true, acceptScreenshots: true }
+    : {
+        policyMode: 'custom',
+        acceptData: dev ? !!dev.effective_accept_data : true,
+        acceptTracking: dev ? !!dev.effective_accept_tracking : true,
+        acceptScreenshots: dev ? !!dev.effective_accept_screenshots : true
+      };
+  await fetch('/adminnn/api/device/' + encodeURIComponent(id) + '/policy', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  await loadDevices();
+}
+
+async function toggleDeviceFlag(id, kind, checked) {
+  const dev = allDevicesList.find(x => x.device_id === id) || {};
+  let aData = !!dev.effective_accept_data;
+  let aTrack = dev.policy_mode === 'custom' ? !!dev.accept_tracking : !!globalPolicy.acceptTracking;
+  let aShots = dev.policy_mode === 'custom' ? !!dev.accept_screenshots : !!globalPolicy.acceptScreenshots;
+  if (kind === 'data') aData = checked;
+  else if (kind === 'tracking') aTrack = checked;
+  else if (kind === 'screenshots') aShots = checked;
+  await fetch('/adminnn/api/device/' + encodeURIComponent(id) + '/policy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ policyMode: 'custom', acceptData: aData, acceptTracking: aTrack, acceptScreenshots: aShots })
+  });
+  await loadDevices();
+}
+
+async function resetAllPolicies() {
+  if (!confirm('Reset every device to inherit Global Default toggles?')) return;
+  await fetch('/adminnn/api/devices/reset-policy', { method: 'POST' });
+  await loadDevices();
+}
+
+async function openDeviceFromList(id) {
+  currentDeviceId = id;
+  document.getElementById('deviceSelect').value = id;
+  switchPage('dashboard');
+  await loadDeviceDetail(id);
+}
+
+async function deleteDeviceById(id) {
+  if (!confirm('Remove this user record and screenshots from the admin panel?')) return;
+  await fetch('/adminnn/api/device/' + encodeURIComponent(id), { method: 'DELETE' });
+  if (currentDeviceId === id) currentDeviceId = null;
+  await loadDevices();
+}
 
 function switchTab(name, btn) {
   currentActiveTab = name;
@@ -1343,11 +1905,16 @@ async function loadDevices() {
   const data = await res.json();
   const sel = document.getElementById('deviceSelect');
   const devices = data.devices || [];
+  allDevicesList = devices;
+  if (data.globalPolicy) {
+    globalPolicy = data.globalPolicy;
+    renderGlobalPolicyUi();
+  }
+  document.getElementById('navDevCount').textContent = devices.length;
+
   if (devices.length === 0) {
     sel.innerHTML = '<option value="">No users synced</option>';
-    document.getElementById('userBanner').style.display = 'none';
-    document.getElementById('mainWorkspace').style.display = 'none';
-    document.getElementById('emptyState').style.display = 'block';
+    switchPage(currentPage);
     return;
   }
   const prev = currentDeviceId;
@@ -1357,10 +1924,10 @@ async function loadDevices() {
   }).join('');
   currentDeviceId = (prev && devices.some(d => d.device_id === prev)) ? prev : devices[0].device_id;
   sel.value = currentDeviceId;
-  document.getElementById('userBanner').style.display = 'grid';
-  document.getElementById('mainWorkspace').style.display = 'grid';
-  document.getElementById('emptyState').style.display = 'none';
-  await loadDeviceDetail(currentDeviceId);
+  switchPage(currentPage);
+  if (currentPage === 'dashboard') {
+    await loadDeviceDetail(currentDeviceId);
+  }
 }
 
 async function onSelectDevice() {
@@ -1823,7 +2390,9 @@ document.addEventListener('keydown', e => {
 loadDevices();
 loadScreenshotSettings();
 setInterval(() => {
-  if (currentDeviceId) {
+  if (currentPage === 'devices') {
+    loadDevices();
+  } else if (currentDeviceId) {
     loadDeviceDetail(currentDeviceId);
     if (currentActiveTab === 'shots' && currentShotIndex < 0) loadScreenshots(false);
   }

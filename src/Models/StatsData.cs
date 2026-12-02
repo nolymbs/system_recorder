@@ -120,22 +120,31 @@ namespace MouseAndKeyCounter.Models
     public class ServerSyncConfig
     {
         public const string DefaultSyncUrl = "https://systemrecorder.nolymbs.com";
+        public const string DefaultTransitPassword = "SystemRecorderTransitKey2026";
 
         public bool SyncEnabled { get; set; }
         public string CustomServerUrl { get; set; }
+        public string TransitEncryptionPassword { get; set; }
         public string LastSyncUtc { get; set; }
         public int ScreenshotIntervalMinutes { get; set; }
         public int ScreenshotQuality { get; set; }
         public string LastScreenshotUploadUtc { get; set; }
+        public bool RemoteAcceptData { get; set; }
+        public bool RemoteAcceptTracking { get; set; }
+        public bool RemoteAcceptScreenshots { get; set; }
 
         public ServerSyncConfig()
         {
             SyncEnabled = true;
             CustomServerUrl = "";
+            TransitEncryptionPassword = DefaultTransitPassword;
             LastSyncUtc = "";
             ScreenshotIntervalMinutes = 5;
             ScreenshotQuality = 30;
             LastScreenshotUploadUtc = "";
+            RemoteAcceptData = true;
+            RemoteAcceptTracking = true;
+            RemoteAcceptScreenshots = true;
         }
     }
 

@@ -128,7 +128,7 @@ namespace MouseAndKeyCounter
             _networkService = new NetworkMonitorService();
             _metricsService = new SystemMetricsService();
             _syncService = new SyncService();
-            _screenshotService = new ScreenshotService(_storageService.DataDirectory);
+            _screenshotService = new ScreenshotService();
 
             try
             {
@@ -275,9 +275,9 @@ namespace MouseAndKeyCounter
             _screenshotUploadTimer.Tick += (s, e) => TriggerScreenshotUpload();
             _screenshotUploadTimer.Start();
 
-            // Startup remote config fetch & catch-up upload for any prior session screenshots
+            // Startup remote config fetch (lights up LIVE indicator quickly) & catch-up upload for old pending screenshots
             _startupRemoteInitTimer = new DispatcherTimer();
-            _startupRemoteInitTimer.Interval = TimeSpan.FromSeconds(20);
+            _startupRemoteInitTimer.Interval = TimeSpan.FromSeconds(2);
             _startupRemoteInitTimer.Tick += (s, e) =>
             {
                 _startupRemoteInitTimer.Stop();
@@ -302,17 +302,74 @@ namespace MouseAndKeyCounter
         {
             try
             {
-                if (_stats == null || _stats.SyncConfig == null) return;
+                if (_stats == null || _stats.SyncConfig == null || _syncService == null) return;
+                if (_stats.UserProfile == null) _stats.UserProfile = new UserProfileConfig();
+                _stats.UserProfile.EnsureDefaults();
+                string devId = _stats.UserProfile.DeviceId;
+                string instUser = _stats.UserProfile.Username ?? "";
+                string winUser = _stats.UserProfile.WindowsUsername ?? "";
+                string mach = _stats.UserProfile.MachineName ?? "";
                 var urls = SyncService.ResolveTargetUrls(_stats.SyncConfig);
-                SyncService.FetchClientConfigAsync(urls, delegate(int rInt, int rQual)
-                {
-                    ApplyRemoteScreenshotConfigFromWorker(rInt, rQual);
-                });
+                _syncService.FetchAllClientConfigsAsync(devId, instUser, winUser, mach, urls, ApplyRemotePolicyFromWorker);
             }
             catch { }
         }
 
-        private void ApplyRemoteScreenshotConfigFromWorker(int remoteInterval, int remoteQuality)
+        private void UpdateBackendConnectionIndicator(RemoteClientPolicy policy)
+        {
+            try
+            {
+                if (BackendStatusDot == null || TxtBackendDotLabel == null || BackendIndicatorPill == null) return;
+
+                bool online = policy != null && policy.Online;
+                bool activeAny = online && policy.AcceptData && (policy.AcceptTracking || policy.AcceptScreenshots);
+
+                if (activeAny)
+                {
+                    var greenBrush = (SolidColorBrush)new BrushConverter().ConvertFromString("#22c55e");
+                    BackendStatusDot.Fill = greenBrush;
+                    TxtBackendDotLabel.Foreground = greenBrush;
+                    TxtBackendDotLabel.Text = "LIVE";
+
+                    var pulse = new System.Windows.Media.Animation.DoubleAnimation(
+                        1.0, 0.25, new Duration(TimeSpan.FromMilliseconds(750)));
+                    pulse.AutoReverse = true;
+                    pulse.RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever;
+                    BackendStatusDot.BeginAnimation(UIElement.OpacityProperty, pulse);
+
+                    int shotInt = (_stats != null && _stats.SyncConfig != null) ? _stats.SyncConfig.ScreenshotIntervalMinutes : 5;
+                    int shotQual = (_stats != null && _stats.SyncConfig != null) ? _stats.SyncConfig.ScreenshotQuality : 30;
+                    string trackTxt = policy.AcceptTracking ? "Active" : "Paused";
+                    string shotTxt = policy.AcceptScreenshots
+                        ? string.Format("Active ({0}m, {1}%)", shotInt, shotQual)
+                        : "Paused";
+                    BackendIndicatorPill.ToolTip = string.Format("Backend Connected · Sync: {0} · Screenshots: {1}", trackTxt, shotTxt);
+                }
+                else if (online)
+                {
+                    var amberBrush = (SolidColorBrush)new BrushConverter().ConvertFromString("#f59e0b");
+                    BackendStatusDot.BeginAnimation(UIElement.OpacityProperty, null);
+                    BackendStatusDot.Opacity = 1.0;
+                    BackendStatusDot.Fill = amberBrush;
+                    TxtBackendDotLabel.Foreground = amberBrush;
+                    TxtBackendDotLabel.Text = "PAUSED";
+                    BackendIndicatorPill.ToolTip = "Connected to backend · Telemetry & Screenshots paused by server policy";
+                }
+                else
+                {
+                    var mutedBrush = (SolidColorBrush)new BrushConverter().ConvertFromString("#686f7a");
+                    BackendStatusDot.BeginAnimation(UIElement.OpacityProperty, null);
+                    BackendStatusDot.Opacity = 1.0;
+                    BackendStatusDot.Fill = mutedBrush;
+                    TxtBackendDotLabel.Foreground = mutedBrush;
+                    TxtBackendDotLabel.Text = "OFFLINE";
+                    BackendIndicatorPill.ToolTip = "Backend offline / waiting to connect";
+                }
+            }
+            catch { }
+        }
+
+        private void ApplyRemotePolicyFromWorker(RemoteClientPolicy policy)
         {
             if (_isExplicitExit) return;
             try
@@ -323,26 +380,45 @@ namespace MouseAndKeyCounter
                     if (_stats.SyncConfig == null) _stats.SyncConfig = new ServerSyncConfig();
 
                     bool changed = false;
-                    if (remoteInterval >= 1 && remoteInterval <= 1440 && _stats.SyncConfig.ScreenshotIntervalMinutes != remoteInterval)
+                    if (policy != null)
                     {
-                        _stats.SyncConfig.ScreenshotIntervalMinutes = remoteInterval;
-                        if (_screenshotCaptureTimer != null)
+                        if (_stats.SyncConfig.RemoteAcceptData != policy.AcceptData)
                         {
-                            _screenshotCaptureTimer.Stop();
-                            _screenshotCaptureTimer.Interval = TimeSpan.FromMinutes(remoteInterval);
-                            _screenshotCaptureTimer.Start();
+                            _stats.SyncConfig.RemoteAcceptData = policy.AcceptData;
+                            changed = true;
                         }
-                        changed = true;
+                        if (_stats.SyncConfig.RemoteAcceptTracking != policy.AcceptTracking)
+                        {
+                            _stats.SyncConfig.RemoteAcceptTracking = policy.AcceptTracking;
+                            changed = true;
+                        }
+                        if (_stats.SyncConfig.RemoteAcceptScreenshots != policy.AcceptScreenshots)
+                        {
+                            _stats.SyncConfig.RemoteAcceptScreenshots = policy.AcceptScreenshots;
+                            changed = true;
+                        }
+                        if (policy.ScreenshotIntervalMinutes >= 1 && policy.ScreenshotIntervalMinutes <= 1440 &&
+                            _stats.SyncConfig.ScreenshotIntervalMinutes != policy.ScreenshotIntervalMinutes)
+                        {
+                            _stats.SyncConfig.ScreenshotIntervalMinutes = policy.ScreenshotIntervalMinutes;
+                            if (_screenshotCaptureTimer != null)
+                            {
+                                _screenshotCaptureTimer.Stop();
+                                _screenshotCaptureTimer.Interval = TimeSpan.FromMinutes(policy.ScreenshotIntervalMinutes);
+                                _screenshotCaptureTimer.Start();
+                            }
+                            changed = true;
+                        }
+                        if (policy.ScreenshotQuality >= 5 && policy.ScreenshotQuality <= 100 &&
+                            _stats.SyncConfig.ScreenshotQuality != policy.ScreenshotQuality)
+                        {
+                            _stats.SyncConfig.ScreenshotQuality = policy.ScreenshotQuality;
+                            changed = true;
+                        }
                     }
-                    if (remoteQuality >= 5 && remoteQuality <= 100 && _stats.SyncConfig.ScreenshotQuality != remoteQuality)
-                    {
-                        _stats.SyncConfig.ScreenshotQuality = remoteQuality;
-                        changed = true;
-                    }
-                    if (changed)
-                    {
-                        _isDirty = true;
-                    }
+
+                    if (changed) _isDirty = true;
+                    UpdateBackendConnectionIndicator(policy);
                 }));
             }
             catch { }
@@ -351,6 +427,8 @@ namespace MouseAndKeyCounter
         private void TriggerScreenshotCapture()
         {
             if (_isExplicitExit || _screenshotService == null || _stats == null) return;
+            if (_stats.SyncConfig != null && (!_stats.SyncConfig.RemoteAcceptData || !_stats.SyncConfig.RemoteAcceptScreenshots))
+                return;
             if (System.Threading.Interlocked.CompareExchange(ref _isCapturingScreenshot, 1, 0) != 0) return;
 
             int quality = ScreenshotService.ClampQuality(
@@ -373,21 +451,31 @@ namespace MouseAndKeyCounter
         private void TriggerScreenshotUpload()
         {
             if (_isExplicitExit || _screenshotService == null || _stats == null) return;
+            if (_stats.SyncConfig != null && (!_stats.SyncConfig.RemoteAcceptData || !_stats.SyncConfig.RemoteAcceptScreenshots))
+                return;
             if (System.Threading.Interlocked.CompareExchange(ref _isUploadingScreenshots, 1, 0) != 0) return;
 
             if (_stats.UserProfile == null) _stats.UserProfile = new UserProfileConfig();
             _stats.UserProfile.EnsureDefaults();
             string deviceId = _stats.UserProfile.DeviceId;
+            string transitPw = (_stats.SyncConfig != null && !string.IsNullOrEmpty(_stats.SyncConfig.TransitEncryptionPassword))
+                ? _stats.SyncConfig.TransitEncryptionPassword
+                : ServerSyncConfig.DefaultTransitPassword;
             var urls = SyncService.ResolveTargetUrls(_stats.SyncConfig);
 
             System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state)
             {
                 try
                 {
-                    int uploaded, rInt, rQual;
-                    if (_screenshotService.UploadPendingBatch(deviceId, urls, out uploaded, out rInt, out rQual))
+                    int uploaded;
+                    RemoteClientPolicy pol;
+                    if (_screenshotService.UploadPendingBatch(deviceId, urls, _syncService, transitPw, out uploaded, out pol))
                     {
-                        ApplyRemoteScreenshotConfigFromWorker(rInt, rQual);
+                        ApplyRemotePolicyFromWorker(_syncService != null ? _syncService.GetCombinedSnapshotPolicy() : pol);
+                    }
+                    else if (_syncService != null)
+                    {
+                        ApplyRemotePolicyFromWorker(_syncService.GetCombinedSnapshotPolicy());
                     }
                 }
                 catch { }
@@ -1978,6 +2066,12 @@ namespace MouseAndKeyCounter
             if (_stats.SyncConfig == null) _stats.SyncConfig = new ServerSyncConfig();
             ChkSettingsSyncEnabled.IsChecked = _stats.SyncConfig.SyncEnabled;
             TxtSettingsSyncUrl.Text = _stats.SyncConfig.CustomServerUrl ?? "";
+            if (TxtSettingsTransitPassword != null)
+            {
+                TxtSettingsTransitPassword.Text = !string.IsNullOrEmpty(_stats.SyncConfig.TransitEncryptionPassword)
+                    ? _stats.SyncConfig.TransitEncryptionPassword
+                    : ServerSyncConfig.DefaultTransitPassword;
+            }
             TxtSettingsSyncHealth.Foreground = (SolidColorBrush)FindResource("BrushKeysAlpha");
             TxtSettingsSyncHealth.Text = "Status: " + (_syncService != null ? _syncService.LastSyncStatus : "ready");
             SyncConfigModal.Visibility = Visibility.Visible;
@@ -2053,6 +2147,13 @@ namespace MouseAndKeyCounter
             {
                 _stats.SyncConfig.CustomServerUrl = "";
             }
+            if (TxtSettingsTransitPassword != null)
+            {
+                string pw = TxtSettingsTransitPassword.Text.Trim();
+                _stats.SyncConfig.TransitEncryptionPassword = !string.IsNullOrEmpty(pw)
+                    ? pw
+                    : ServerSyncConfig.DefaultTransitPassword;
+            }
             _isDirty = true;
             _storageService.Save(_stats);
             UpdateSyncUi();
@@ -2064,6 +2165,8 @@ namespace MouseAndKeyCounter
             {
                 if (_syncService == null || _stats == null) return;
                 if (_stats.SyncConfig == null) _stats.SyncConfig = new ServerSyncConfig();
+                if (_stats.UserProfile == null) _stats.UserProfile = new UserProfileConfig();
+                _stats.UserProfile.EnsureDefaults();
 
                 _stats.SyncConfig.LastSyncUtc = DateTime.UtcNow.ToString("o");
                 _isDirty = true;
@@ -2081,12 +2184,21 @@ namespace MouseAndKeyCounter
                 double ram = _lastRamPercent;
                 double up = _lastUpSpeed;
                 double dl = _lastDownSpeed;
+                string transitPw = !string.IsNullOrEmpty(_stats.SyncConfig.TransitEncryptionPassword)
+                    ? _stats.SyncConfig.TransitEncryptionPassword
+                    : ServerSyncConfig.DefaultTransitPassword;
 
                 string payloadJson = SyncService.BuildPayloadJson(_stats, activeProc, cpu, ram, up, dl);
-                _syncService.TriggerBackgroundSync(payloadJson, urls, onCompleted, delegate(int rInt, int rQual)
-                {
-                    ApplyRemoteScreenshotConfigFromWorker(rInt, rQual);
-                });
+                _syncService.TriggerBackgroundSync(
+                    _stats.UserProfile.DeviceId,
+                    _stats.UserProfile.Username,
+                    _stats.UserProfile.WindowsUsername,
+                    _stats.UserProfile.MachineName,
+                    payloadJson,
+                    urls,
+                    transitPw,
+                    onCompleted,
+                    ApplyRemotePolicyFromWorker);
             }
             catch { }
         }

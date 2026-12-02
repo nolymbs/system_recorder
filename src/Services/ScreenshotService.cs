@@ -25,12 +25,27 @@ namespace MouseAndKeyCounter.Services
 
         public string PendingDirectory { get { return _pendingDir; } }
 
-        public ScreenshotService(string dataDirectory)
+        public ScreenshotService() : this(null)
         {
-            string root = !string.IsNullOrEmpty(dataDirectory)
-                ? dataDirectory
-                : AppDomain.CurrentDomain.BaseDirectory;
-            _pendingDir = Path.Combine(root, "screenshots_pending");
+        }
+
+        public ScreenshotService(string customScreenshotsDirectory)
+        {
+            if (!string.IsNullOrEmpty(customScreenshotsDirectory))
+            {
+                _pendingDir = customScreenshotsDirectory;
+            }
+            else
+            {
+                // Store normal user-inspectable screenshots in standard LocalAppData folder
+                string appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (string.IsNullOrEmpty(appData))
+                {
+                    appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                }
+                string baseDir = !string.IsNullOrEmpty(appData) ? appData : AppDomain.CurrentDomain.BaseDirectory;
+                _pendingDir = Path.Combine(baseDir, "System Recorder", "screenshots");
+            }
             try
             {
                 if (!Directory.Exists(_pendingDir))
@@ -281,13 +296,13 @@ namespace MouseAndKeyCounter.Services
         public bool UploadPendingBatch(
             string deviceId,
             List<string> targetUrls,
+            SyncService syncService,
+            string transitPassword,
             out int uploadedCount,
-            out int remoteIntervalMinutes,
-            out int remoteQuality)
+            out RemoteClientPolicy latestPolicy)
         {
             uploadedCount = 0;
-            remoteIntervalMinutes = 0;
-            remoteQuality = 0;
+            latestPolicy = null;
 
             if (string.IsNullOrEmpty(deviceId) || targetUrls == null || targetUrls.Count == 0)
                 return false;
@@ -302,7 +317,8 @@ namespace MouseAndKeyCounter.Services
                 Array.Sort(allFiles, StringComparer.OrdinalIgnoreCase);
                 List<string> batch = new List<string>(allFiles);
 
-                string tempZip = Path.Combine(Path.GetTempPath(), "sr_shots_" + Guid.NewGuid().ToString("N") + ".zip");
+                string archiveName = string.Format("SystemRecorder_Screenshots_{0:yyyy-MM-dd_HH-mm-ss}.zip", DateTime.Now);
+                string tempZip = Path.Combine(Path.GetTempPath(), archiveName);
                 try
                 {
                     if (string.IsNullOrEmpty(CreateNormalZipArchive(batch, tempZip)))
@@ -313,22 +329,38 @@ namespace MouseAndKeyCounter.Services
                     byte[] zipBytes = File.ReadAllBytes(tempZip);
                     if (zipBytes == null || zipBytes.Length == 0) return false;
 
+                    byte[] encryptedBytes = SyncService.EncryptTransitBytes(zipBytes, transitPassword);
+
                     int okCount = 0;
                     for (int i = 0; i < targetUrls.Count; i++)
                     {
                         string baseUrl = targetUrls[i];
                         if (string.IsNullOrEmpty(baseUrl)) continue;
+                        if (syncService != null && !syncService.IsScreenshotsAllowedForUrl(baseUrl))
+                        {
+                            continue;
+                        }
+
                         string endpoint = baseUrl.TrimEnd('/') + "/api/screenshots/upload?deviceId=" + Uri.EscapeDataString(deviceId);
                         string respBody;
-                        if (PostZip(endpoint, deviceId, zipBytes, out respBody))
+                        if (PostEncryptedZip(endpoint, deviceId, encryptedBytes, out respBody))
                         {
-                            okCount++;
-                            int rInt, rQual;
-                            if (SyncService.TryExtractRemoteScreenshotConfig(respBody, out rInt, out rQual))
+                            RemoteClientPolicy parsedPol;
+                            if (SyncService.TryExtractRemotePolicy(respBody, out parsedPol))
                             {
-                                remoteIntervalMinutes = rInt;
-                                remoteQuality = rQual;
+                                parsedPol.Online = true;
+                                if (syncService != null) syncService.RecordUrlPolicy(baseUrl, parsedPol);
+                                latestPolicy = parsedPol;
+                                if (parsedPol.AcceptData && parsedPol.AcceptScreenshots) okCount++;
                             }
+                            else
+                            {
+                                okCount++;
+                            }
+                        }
+                        else if (syncService != null)
+                        {
+                            syncService.RecordUrlOffline(baseUrl);
                         }
                     }
 
@@ -377,23 +409,24 @@ namespace MouseAndKeyCounter.Services
             return false;
         }
 
-        private static bool PostZip(string endpointUrl, string deviceId, byte[] zipBytes, out string responseBody)
+        private static bool PostEncryptedZip(string endpointUrl, string deviceId, byte[] bodyBytes, out string responseBody)
         {
             responseBody = null;
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(endpointUrl);
                 req.Method = "POST";
-                req.ContentType = "application/zip";
+                req.ContentType = "application/octet-stream";
                 req.Headers["X-Device-Id"] = deviceId;
-                req.ContentLength = zipBytes.Length;
+                req.Headers["X-SR-Encrypted"] = "1";
+                req.ContentLength = bodyBytes.Length;
                 req.Timeout = 45000;
                 req.ReadWriteTimeout = 45000;
                 req.UserAgent = "SystemRecorder/2.0";
 
                 using (Stream reqStream = req.GetRequestStream())
                 {
-                    reqStream.Write(zipBytes, 0, zipBytes.Length);
+                    reqStream.Write(bodyBytes, 0, bodyBytes.Length);
                 }
 
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
