@@ -20,6 +20,11 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from cryptography.hazmat.primitives import padding as sym_padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+try:
+    from PIL import Image, ImageOps
+except Exception:
+    Image = None  # type: ignore
+    ImageOps = None  # type: ignore
 
 DB_PATH = os.environ.get("DB_PATH", "/app/data/system_recorder.db")
 CONFIG_PATH = os.environ.get("CONFIG_PATH", "/app/config")
@@ -35,6 +40,9 @@ SESSION_TTL_SECONDS = 86400 * 7
 DEFAULT_SHOT_INTERVAL_MINS = 5
 DEFAULT_SHOT_QUALITY = 30
 DEFAULT_SHOT_RETENTION_DAYS = 7
+THUMB_MAX_WIDTH = 420
+THUMB_MAX_HEIGHT = 260
+THUMB_JPEG_QUALITY = 72
 MAX_ZIP_UPLOAD_BYTES = 150 * 1024 * 1024
 MAX_SINGLE_IMAGE_BYTES = 25 * 1024 * 1024
 
@@ -142,11 +150,15 @@ def init_db() -> None:
                 captured_at_utc TEXT NOT NULL,
                 captured_epoch INTEGER NOT NULL,
                 file_path TEXT NOT NULL,
+                thumb_path TEXT NOT NULL DEFAULT '',
                 file_size INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             )
             """
         )
+        shot_cols = {r["name"] for r in conn.execute("PRAGMA table_info(screenshots)").fetchall()}
+        if "thumb_path" not in shot_cols:
+            conn.execute("ALTER TABLE screenshots ADD COLUMN thumb_path TEXT NOT NULL DEFAULT ''")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_screenshots_dev_epoch ON screenshots(device_id, captured_epoch DESC)"
         )
@@ -316,13 +328,65 @@ def build_client_config_payload(
     }
 
 
-def _remove_file_and_empty_parents(rel_path: str) -> None:
+def _safe_screenshot_abs(rel_path: Optional[str]) -> Optional[str]:
+    """Resolve a screenshot or thumbnail relative path strictly inside SCREENSHOTS_DIR."""
     if not rel_path:
-        return
+        return None
     root_abs = os.path.abspath(SCREENSHOTS_DIR)
     full_abs = os.path.abspath(os.path.join(root_abs, rel_path))
     if not full_abs.startswith(root_abs + os.sep):
+        return None
+    return full_abs
+
+
+def _build_thumb_rel_path(file_rel_path: str) -> str:
+    """Map <dev>/<date>/<name>.jpg -> <dev>/<date>/_thumbs/<name>_thumb.jpg."""
+    parent_rel = os.path.dirname(file_rel_path)
+    stem, _ = os.path.splitext(os.path.basename(file_rel_path))
+    return os.path.join(parent_rel, "_thumbs", f"{stem}_thumb.jpg")
+
+
+def _create_thumbnail_bytes(img_bytes: bytes) -> Optional[bytes]:
+    """Create a downscaled JPEG thumbnail from a real screenshot image."""
+    if Image is None or not img_bytes:
+        return None
+    try:
+        with Image.open(io.BytesIO(img_bytes)) as raw_im:
+            im = ImageOps.exif_transpose(raw_im) if ImageOps is not None else raw_im
+            if im.mode != "RGB":
+                im = im.convert("RGB")
+            resampling = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+            im.thumbnail((THUMB_MAX_WIDTH, THUMB_MAX_HEIGHT), resampling)
+            out_buf = io.BytesIO()
+            im.save(out_buf, format="JPEG", quality=THUMB_JPEG_QUALITY, optimize=True)
+            return out_buf.getvalue()
+    except Exception:
+        return None
+
+
+def _write_thumbnail_for_image(file_rel_path: str, img_bytes: bytes) -> str:
+    """Generate and persist a thumbnail next to the screenshot; returns relative path or empty string."""
+    thumb_bytes = _create_thumbnail_bytes(img_bytes)
+    if not thumb_bytes:
+        return ""
+    thumb_rel = _build_thumb_rel_path(file_rel_path)
+    thumb_abs = _safe_screenshot_abs(thumb_rel)
+    if not thumb_abs:
+        return ""
+    try:
+        os.makedirs(os.path.dirname(thumb_abs), exist_ok=True)
+        with open(thumb_abs, "wb") as tf:
+            tf.write(thumb_bytes)
+        return thumb_rel
+    except Exception:
+        return ""
+
+
+def _remove_file_and_empty_parents(rel_path: Optional[str]) -> None:
+    full_abs = _safe_screenshot_abs(rel_path)
+    if not full_abs:
         return
+    root_abs = os.path.abspath(SCREENSHOTS_DIR)
     try:
         if os.path.isfile(full_abs):
             os.remove(full_abs)
@@ -340,9 +404,58 @@ def _remove_file_and_empty_parents(rel_path: str) -> None:
             break
 
 
+def _delete_screenshot_row_files(file_path: Optional[str], thumb_path: Optional[str]) -> None:
+    """Remove both the real screenshot file and its thumbnail (plus empty directories)."""
+    _remove_file_and_empty_parents(thumb_path)
+    if file_path:
+        inferred_thumb = _build_thumb_rel_path(file_path)
+        if not thumb_path or os.path.normpath(inferred_thumb) != os.path.normpath(thumb_path):
+            _remove_file_and_empty_parents(inferred_thumb)
+        _remove_file_and_empty_parents(file_path)
+
+
+def _sweep_orphaned_screenshot_files(conn: sqlite3.Connection, cutoff_epoch: int) -> None:
+    """Clean orphaned thumbnails and expired unindexed images so disk garbage cannot accumulate."""
+    root_abs = os.path.abspath(SCREENSHOTS_DIR)
+    if not os.path.isdir(root_abs):
+        return
+    try:
+        active_rows = conn.execute("SELECT file_path, thumb_path FROM screenshots").fetchall()
+        active_norms = set()
+        for r in active_rows:
+            if r["file_path"]:
+                active_norms.add(os.path.normpath(r["file_path"]))
+            if r["thumb_path"]:
+                active_norms.add(os.path.normpath(r["thumb_path"]))
+        for dirpath, _dirnames, filenames in os.walk(root_abs, topdown=False):
+            in_thumb_dir = os.path.basename(dirpath) == "_thumbs"
+            for fn in filenames:
+                abs_file = os.path.join(dirpath, fn)
+                rel_norm = os.path.normpath(os.path.relpath(abs_file, root_abs))
+                if rel_norm in active_norms:
+                    continue
+                if in_thumb_dir:
+                    _remove_file_and_empty_parents(rel_norm)
+                else:
+                    try:
+                        if int(os.path.getmtime(abs_file)) < cutoff_epoch:
+                            _remove_file_and_empty_parents(rel_norm)
+                    except Exception:
+                        pass
+            if dirpath != root_abs:
+                try:
+                    if not os.listdir(dirpath):
+                        os.rmdir(dirpath)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
 def prune_expired_screenshots(
     conn: Optional[sqlite3.Connection] = None,
     retention_days: Optional[int] = None,
+    sweep_orphans: bool = True,
 ) -> int:
     own_conn = conn is None
     if own_conn:
@@ -353,14 +466,16 @@ def prune_expired_screenshots(
         retention_days = _clamp_int(retention_days, DEFAULT_SHOT_RETENTION_DAYS, 1, 365)
         cutoff_epoch = int(time.time()) - (retention_days * 86400)
         rows = conn.execute(
-            "SELECT id, file_path FROM screenshots WHERE captured_epoch < ?",
+            "SELECT id, file_path, thumb_path FROM screenshots WHERE captured_epoch < ?",
             (cutoff_epoch,),
         ).fetchall()
         for r in rows:
-            _remove_file_and_empty_parents(r["file_path"])
+            _delete_screenshot_row_files(r["file_path"], r["thumb_path"])
         if rows:
             conn.execute("DELETE FROM screenshots WHERE captured_epoch < ?", (cutoff_epoch,))
             conn.commit()
+        if sweep_orphans or rows:
+            _sweep_orphaned_screenshot_files(conn, cutoff_epoch)
         return len(rows)
     finally:
         if own_conn:
@@ -841,12 +956,14 @@ async def upload_screenshots_zip(request: Request):
                 with open(dest_abs, "wb") as out_f:
                     out_f.write(img_bytes)
 
+                thumb_rel = _write_thumbnail_for_image(rel_path, img_bytes)
+
                 conn.execute(
                     """
                     INSERT INTO screenshots (
                         device_id, captured_date, captured_hour, captured_time,
-                        captured_at_utc, captured_epoch, file_path, file_size, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        captured_at_utc, captured_epoch, file_path, thumb_path, file_size, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         device_id,
@@ -856,6 +973,7 @@ async def upload_screenshots_zip(request: Request):
                         c_iso,
                         c_epoch,
                         rel_path,
+                        thumb_rel,
                         len(img_bytes),
                         now_iso,
                     ),
@@ -1079,9 +1197,9 @@ def admin_delete_device(device_id: str, request: Request):
 
     conn = get_db()
     try:
-        rows = conn.execute("SELECT file_path FROM screenshots WHERE device_id = ?", (device_id,)).fetchall()
+        rows = conn.execute("SELECT file_path, thumb_path FROM screenshots WHERE device_id = ?", (device_id,)).fetchall()
         for r in rows:
-            _remove_file_and_empty_parents(r["file_path"])
+            _delete_screenshot_row_files(r["file_path"], r["thumb_path"])
         conn.execute("DELETE FROM screenshots WHERE device_id = ?", (device_id,))
         conn.execute("DELETE FROM devices WHERE device_id = ?", (device_id,))
         conn.commit()
@@ -1166,18 +1284,53 @@ def admin_list_screenshots(device_id: str, request: Request):
 
     conn = get_db()
     try:
-        prune_expired_screenshots(conn)
+        prune_expired_screenshots(conn, sweep_orphans=False)
         rows = conn.execute(
             """
             SELECT id, device_id, captured_date, captured_hour, captured_time,
                    captured_at_utc, captured_epoch, file_size
             FROM screenshots
             WHERE device_id = ?
-            ORDER BY captured_date DESC, captured_hour DESC, captured_time ASC, id ASC
+            ORDER BY captured_date DESC, captured_hour DESC, captured_epoch DESC, captured_time DESC, id DESC
             """,
             (device_id,),
         ).fetchall()
         return {"screenshots": [dict(r) for r in rows]}
+    finally:
+        conn.close()
+
+
+@app.get("/adminnn/api/screenshot/{shot_id}/thumb")
+def admin_get_screenshot_thumb(shot_id: int, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    conn = get_db()
+    try:
+        row = conn.execute("SELECT id, file_path, thumb_path FROM screenshots WHERE id = ?", (shot_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Screenshot not found")
+
+        thumb_abs = _safe_screenshot_abs(row["thumb_path"])
+        if thumb_abs and os.path.isfile(thumb_abs):
+            return FileResponse(thumb_abs, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+        full_abs = _safe_screenshot_abs(row["file_path"])
+        if not full_abs or not os.path.isfile(full_abs):
+            raise HTTPException(status_code=404, detail="Screenshot file missing")
+
+        # Backfill real thumbnail lazily for legacy pre-thumbnail screenshots
+        with open(full_abs, "rb") as f:
+            full_bytes = f.read()
+        thumb_rel = _write_thumbnail_for_image(row["file_path"], full_bytes)
+        if thumb_rel:
+            conn.execute("UPDATE screenshots SET thumb_path = ? WHERE id = ?", (thumb_rel, shot_id))
+            conn.commit()
+            gen_abs = _safe_screenshot_abs(thumb_rel)
+            if gen_abs and os.path.isfile(gen_abs):
+                return FileResponse(gen_abs, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+        return FileResponse(full_abs, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
     finally:
         conn.close()
 
@@ -1192,9 +1345,8 @@ def admin_get_screenshot_image(shot_id: int, request: Request):
         row = conn.execute("SELECT file_path FROM screenshots WHERE id = ?", (shot_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Screenshot not found")
-        root_abs = os.path.abspath(SCREENSHOTS_DIR)
-        full_abs = os.path.abspath(os.path.join(root_abs, row["file_path"]))
-        if not full_abs.startswith(root_abs + os.sep) or not os.path.isfile(full_abs):
+        full_abs = _safe_screenshot_abs(row["file_path"])
+        if not full_abs or not os.path.isfile(full_abs):
             raise HTTPException(status_code=404, detail="Screenshot file missing")
         return FileResponse(full_abs, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
     finally:
@@ -1208,9 +1360,9 @@ def admin_delete_screenshot(shot_id: int, request: Request):
 
     conn = get_db()
     try:
-        row = conn.execute("SELECT file_path FROM screenshots WHERE id = ?", (shot_id,)).fetchone()
+        row = conn.execute("SELECT file_path, thumb_path FROM screenshots WHERE id = ?", (shot_id,)).fetchone()
         if row:
-            _remove_file_and_empty_parents(row["file_path"])
+            _delete_screenshot_row_files(row["file_path"], row["thumb_path"])
             conn.execute("DELETE FROM screenshots WHERE id = ?", (shot_id,))
             conn.commit()
         return {"deleted": True}
@@ -2333,7 +2485,7 @@ async function loadScreenshots(showLoading) {
           <div class="shot-grid-4">`;
         for (const s of items) {
           html += `<div class="shot-card" onclick="openShotModal(${s._idx})" title="${esc(s.captured_date)} ${esc(s.captured_time)}">
-            <img class="shot-thumb" src="/adminnn/api/screenshot/${s.id}" loading="lazy" alt="${esc(s.captured_date)} ${esc(s.captured_time)}">
+            <img class="shot-thumb" src="/adminnn/api/screenshot/${s.id}/thumb" loading="lazy" alt="${esc(s.captured_date)} ${esc(s.captured_time)}">
             <div class="shot-meta">
               <span class="shot-time">${esc(s.captured_time)}</span>
               <span class="shot-size">${fmtBytes(s.file_size)}</span>

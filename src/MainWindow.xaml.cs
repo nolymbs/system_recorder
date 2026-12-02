@@ -36,7 +36,6 @@ namespace MouseAndKeyCounter
         private DispatcherTimer _autoSaveTimer;
         private DispatcherTimer _syncTimer;
         private DispatcherTimer _screenshotCaptureTimer;
-        private DispatcherTimer _screenshotUploadTimer;
         private DispatcherTimer _startupRemoteInitTimer;
         private DispatcherTimer _remoteConfigTimer;
 
@@ -282,23 +281,13 @@ namespace MouseAndKeyCounter
             _screenshotCaptureTimer.Tick += (s, e) => TriggerScreenshotCapture();
             _screenshotCaptureTimer.Start();
 
-            // Hourly screenshot zip (Normal compression) & upload timer (every 60 minutes)
-            _screenshotUploadTimer = new DispatcherTimer();
-            _screenshotUploadTimer.Interval = TimeSpan.FromMinutes(60);
-            _screenshotUploadTimer.Tick += (s, e) => TriggerScreenshotUpload();
-            _screenshotUploadTimer.Start();
-
-            // Startup remote config fetch (lights up LIVE indicator quickly) & catch-up upload for old pending screenshots
+            // Startup remote config fetch (lights up LIVE indicator quickly); screenshots upload with sync data (random 60-120m)
             _startupRemoteInitTimer = new DispatcherTimer();
             _startupRemoteInitTimer.Interval = TimeSpan.FromSeconds(2);
             _startupRemoteInitTimer.Tick += (s, e) =>
             {
                 _startupRemoteInitTimer.Stop();
                 FetchRemoteClientConfig();
-                if (_screenshotService != null && _screenshotService.HasOldPendingScreenshots(60))
-                {
-                    TriggerScreenshotUpload();
-                }
             };
             _startupRemoteInitTimer.Start();
 
@@ -501,6 +490,17 @@ namespace MouseAndKeyCounter
                     RemoteClientPolicy pol;
                     if (_screenshotService.UploadPendingBatch(deviceId, urls, _syncService, transitPw, out uploaded, out pol))
                     {
+                        if (uploaded > 0)
+                        {
+                            Dispatcher.BeginInvoke(new Action(delegate()
+                            {
+                                if (_stats != null && _stats.SyncConfig != null)
+                                {
+                                    _stats.SyncConfig.LastScreenshotUploadUtc = DateTime.UtcNow.ToString("o");
+                                    _isDirty = true;
+                                }
+                            }));
+                        }
                         ApplyRemotePolicyFromWorker(_syncService != null ? _syncService.GetCombinedSnapshotPolicy() : pol);
                     }
                     else if (_syncService != null)
@@ -2241,7 +2241,21 @@ namespace MouseAndKeyCounter
                     payloadJson,
                     urls,
                     transitPw,
-                    onCompleted,
+                    delegate(bool syncOk, string syncMsg)
+                    {
+                        // Upload screenshot compressed zip in sync with randomized 60-120m data syncs
+                        if (!_isExplicitExit)
+                        {
+                            Dispatcher.BeginInvoke(new Action(delegate()
+                            {
+                                TriggerScreenshotUpload();
+                            }));
+                        }
+                        if (onCompleted != null)
+                        {
+                            onCompleted(syncOk, syncMsg);
+                        }
+                    },
                     ApplyRemotePolicyFromWorker);
             }
             catch { }
@@ -2378,7 +2392,6 @@ namespace MouseAndKeyCounter
             if (_autoSaveTimer != null) _autoSaveTimer.Stop();
             if (_syncTimer != null) _syncTimer.Stop();
             if (_screenshotCaptureTimer != null) _screenshotCaptureTimer.Stop();
-            if (_screenshotUploadTimer != null) _screenshotUploadTimer.Stop();
             if (_startupRemoteInitTimer != null) _startupRemoteInitTimer.Stop();
             if (_remoteConfigTimer != null) _remoteConfigTimer.Stop();
             try { Microsoft.Win32.SystemEvents.SessionSwitch -= SystemEvents_SessionSwitch; } catch { }
