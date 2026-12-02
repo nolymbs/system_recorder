@@ -26,12 +26,22 @@ A lightweight, self-hosted **FastAPI + SQLite** telemetry backend and **Admin We
        environment:
          - ADMIN_USERNAME=admin
          - ADMIN_PASSWORD=YourStrongPasswordHere
+         - UPLOAD_ENCRYPTION_PASSWORD=SystemRecorderTransitKey2026
+         - DEFAULT_ACCEPT_DATA=true
+         - REQUIRE_TRANSIT_ENCRYPTION=false
          - DB_PATH=/app/data/system_recorder.db
          - CONFIG_PATH=/app/config
+         - SCREENSHOTS_DIR=/app/data/screenshots
          - PORT=8033
        volumes:
          - /Docker/systemrecorder/data:/app/data
          - /Docker/systemrecorder/config:/app/config
+       healthcheck:
+         test: ["CMD-SHELL", "python -c \"import os, urllib.request; port = os.environ.get('PORT', '8033'); r = urllib.request.urlopen(f'http://127.0.0.1:{port}/api/health'); assert r.status == 200\""]
+         interval: 30s
+         timeout: 10s
+         retries: 3
+         start_period: 15s
    ```
 
 2. Pull and start the container:

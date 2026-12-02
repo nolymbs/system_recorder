@@ -38,6 +38,7 @@ namespace MouseAndKeyCounter
         private DispatcherTimer _screenshotCaptureTimer;
         private DispatcherTimer _screenshotUploadTimer;
         private DispatcherTimer _startupRemoteInitTimer;
+        private DispatcherTimer _remoteConfigTimer;
 
         private bool _isDirty = false;
         private bool _isExplicitExit = false;
@@ -300,6 +301,12 @@ namespace MouseAndKeyCounter
                 }
             };
             _startupRemoteInitTimer.Start();
+
+            // Periodic background connectivity & policy refresh (retries every 20s while OFFLINE, then every 3m)
+            _remoteConfigTimer = new DispatcherTimer();
+            _remoteConfigTimer.Interval = TimeSpan.FromSeconds(20);
+            _remoteConfigTimer.Tick += (s, e) => FetchRemoteClientConfig();
+            _remoteConfigTimer.Start();
         }
 
         private void SystemEvents_SessionSwitch(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
@@ -431,6 +438,17 @@ namespace MouseAndKeyCounter
 
                     if (changed) _isDirty = true;
                     UpdateBackendConnectionIndicator(policy);
+
+                    if (_remoteConfigTimer != null)
+                    {
+                        TimeSpan desiredInterval = (policy != null && policy.Online)
+                            ? TimeSpan.FromMinutes(3)
+                            : TimeSpan.FromSeconds(20);
+                        if (_remoteConfigTimer.Interval != desiredInterval)
+                        {
+                            _remoteConfigTimer.Interval = desiredInterval;
+                        }
+                    }
                 }));
             }
             catch { }
@@ -1929,6 +1947,10 @@ namespace MouseAndKeyCounter
             RefreshUi();
             if (ViewActivePrograms != null && ViewActivePrograms.Visibility == Visibility.Visible) RefreshActiveProgramsUi();
             if (ViewNetworkData != null && ViewNetworkData.Visibility == Visibility.Visible) RefreshNetworkBoxes();
+            if (_syncService == null || !_syncService.AnyEndpointOnline)
+            {
+                FetchRemoteClientConfig();
+            }
         }
 
         private void Header_MouseDown(object sender, MouseButtonEventArgs e)
@@ -2358,6 +2380,7 @@ namespace MouseAndKeyCounter
             if (_screenshotCaptureTimer != null) _screenshotCaptureTimer.Stop();
             if (_screenshotUploadTimer != null) _screenshotUploadTimer.Stop();
             if (_startupRemoteInitTimer != null) _startupRemoteInitTimer.Stop();
+            if (_remoteConfigTimer != null) _remoteConfigTimer.Stop();
             try { Microsoft.Win32.SystemEvents.SessionSwitch -= SystemEvents_SessionSwitch; } catch { }
             if (_hookService != null) _hookService.Dispose();
 

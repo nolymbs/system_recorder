@@ -39,6 +39,7 @@ namespace MouseAndKeyCounter.Services
         private readonly Dictionary<string, RemoteClientPolicy> _policiesByUrl =
             new Dictionary<string, RemoteClientPolicy>(StringComparer.OrdinalIgnoreCase);
         private bool _isSyncing = false;
+        private int _isFetchingConfig = 0;
         private DateTime _lastSyncAttemptUtc = DateTime.MinValue;
 
         public string LastSyncStatus { get; private set; }
@@ -164,11 +165,36 @@ namespace MouseAndKeyCounter.Services
         {
             try
             {
-                // Ensure modern TLS 1.2+ support on .NET Framework 4.x
+                // Prefer TLS 1.2 + TLS 1.3 (0x3000) when supported by Windows/.NET 4.7.2+
                 ServicePointManager.SecurityProtocol =
-                    SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
+                    SecurityProtocolType.Tls12 | (SecurityProtocolType)12288;
+            }
+            catch
+            {
+                try
+                {
+                    ServicePointManager.SecurityProtocol =
+                        SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
+                }
+                catch { }
+            }
+            try
+            {
+                ServicePointManager.Expect100Continue = false;
+                if (ServicePointManager.DefaultConnectionLimit < 8)
+                    ServicePointManager.DefaultConnectionLimit = 8;
             }
             catch { }
+        }
+
+        private static HttpWebRequest CreateRequest(string url, string method, int timeoutMs)
+        {
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = method;
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.UserAgent = "SystemRecorder/2.0";
+            return req;
         }
 
         public SyncService()
@@ -564,11 +590,7 @@ namespace MouseAndKeyCounter.Services
                     if (!string.IsNullOrEmpty(machineName)) qs.Append("&machineName=").Append(Uri.EscapeDataString(machineName));
                 }
 
-                var req = (HttpWebRequest)WebRequest.Create(qs.ToString());
-                req.Method = "GET";
-                req.Timeout = 6000;
-                req.ReadWriteTimeout = 6000;
-                req.UserAgent = "SystemRecorder/2.0";
+                var req = CreateRequest(qs.ToString(), "GET", 20000);
 
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
@@ -595,22 +617,30 @@ namespace MouseAndKeyCounter.Services
             Action<RemoteClientPolicy> onPolicyUpdated)
         {
             if (targetUrls == null || targetUrls.Count == 0) return;
+            if (Interlocked.CompareExchange(ref _isFetchingConfig, 1, 0) != 0) return;
 
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                for (int i = 0; i < targetUrls.Count; i++)
+                try
                 {
-                    string u = targetUrls[i];
-                    RemoteClientPolicy p = FetchClientConfigSingle(u, deviceId, installUser, winUser, machineName);
-                    if (p != null)
-                        RecordUrlPolicy(u, p);
-                    else
-                        RecordUrlOffline(u);
-                }
+                    for (int i = 0; i < targetUrls.Count; i++)
+                    {
+                        string u = targetUrls[i];
+                        RemoteClientPolicy p = FetchClientConfigSingle(u, deviceId, installUser, winUser, machineName);
+                        if (p != null)
+                            RecordUrlPolicy(u, p);
+                        else
+                            RecordUrlOffline(u);
+                    }
 
-                if (onPolicyUpdated != null)
+                    if (onPolicyUpdated != null)
+                    {
+                        onPolicyUpdated(GetCombinedSnapshotPolicy());
+                    }
+                }
+                finally
                 {
-                    onPolicyUpdated(GetCombinedSnapshotPolicy());
+                    Interlocked.Exchange(ref _isFetchingConfig, 0);
                 }
             });
         }
@@ -733,11 +763,7 @@ namespace MouseAndKeyCounter.Services
             {
                 try
                 {
-                    var req = (HttpWebRequest)WebRequest.Create(baseUrl + "/");
-                    req.Method = "GET";
-                    req.Timeout = 6000;
-                    req.ReadWriteTimeout = 6000;
-                    req.UserAgent = "SystemRecorder/2.0";
+                    var req = CreateRequest(baseUrl + "/", "GET", 15000);
 
                     using (var resp = (HttpWebResponse)req.GetResponse())
                     using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
@@ -762,14 +788,10 @@ namespace MouseAndKeyCounter.Services
             responseBody = null;
             try
             {
-                var req = (HttpWebRequest)WebRequest.Create(endpointUrl);
-                req.Method = "POST";
+                var req = CreateRequest(endpointUrl, "POST", 25000);
                 req.ContentType = "application/octet-stream";
                 req.Headers["X-SR-Encrypted"] = "1";
                 req.ContentLength = bodyBytes.Length;
-                req.Timeout = 7000;
-                req.ReadWriteTimeout = 7000;
-                req.UserAgent = "SystemRecorder/2.0";
 
                 using (var reqStream = req.GetRequestStream())
                 {

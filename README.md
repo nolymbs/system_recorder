@@ -108,7 +108,7 @@ cd system_recorder/backend
 ```
 
 ### 2. Configure `docker-compose.yaml` (Prebuilt GHCR Image)
-Save [backend/docker-compose.yaml](backend/docker-compose.yaml), update `ADMIN_USERNAME` / `ADMIN_PASSWORD`, and use the mountable paths (`/Docker/systemrecorder/data` for SQLite DB and `/Docker/systemrecorder/config` for runtime config):
+Save [backend/docker-compose.yaml](backend/docker-compose.yaml), update `ADMIN_USERNAME` / `ADMIN_PASSWORD`, and use the mountable paths (`/Docker/systemrecorder/data` for SQLite DB & screenshots and `/Docker/systemrecorder/config` for runtime config):
 ```yaml
 services:
   system-recorder-backend:
@@ -120,12 +120,22 @@ services:
     environment:
       - ADMIN_USERNAME=admin
       - ADMIN_PASSWORD=changeme123
+      - UPLOAD_ENCRYPTION_PASSWORD=SystemRecorderTransitKey2026
+      - DEFAULT_ACCEPT_DATA=true
+      - REQUIRE_TRANSIT_ENCRYPTION=false
       - DB_PATH=/app/data/system_recorder.db
       - CONFIG_PATH=/app/config
+      - SCREENSHOTS_DIR=/app/data/screenshots
       - PORT=8033
     volumes:
       - /Docker/systemrecorder/data:/app/data
       - /Docker/systemrecorder/config:/app/config
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, urllib.request; port = os.environ.get('PORT', '8033'); r = urllib.request.urlopen(f'http://127.0.0.1:{port}/api/health'); assert r.status == 200\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
 ```
 
 ### 3. Pull & Start the Backend Server

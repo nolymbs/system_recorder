@@ -9,7 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8033 \
     DB_PATH=/app/data/system_recorder.db \
-    CONFIG_PATH=/app/config
+    CONFIG_PATH=/app/config \
+    SCREENSHOTS_DIR=/app/data/screenshots
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
