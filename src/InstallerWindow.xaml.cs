@@ -210,11 +210,11 @@ namespace MouseAndKeyCounter
             };
 
             string customUrl = "";
-            bool syncEnabled = true;
             if (ChkServerSync.IsChecked == true && !string.IsNullOrWhiteSpace(TxtInstallSyncUrl.Text))
             {
                 customUrl = SyncService.NormalizeBaseUrl(TxtInstallSyncUrl.Text) ?? TxtInstallSyncUrl.Text.Trim();
             }
+            bool syncEnabled = !string.IsNullOrEmpty(customUrl);
 
             var syncCfg = new ServerSyncConfig
             {
@@ -240,11 +240,8 @@ namespace MouseAndKeyCounter
 
                 stats.UserProfile = profile;
                 if (stats.SyncConfig == null) stats.SyncConfig = new ServerSyncConfig();
-                stats.SyncConfig.SyncEnabled = true;
-                if (!string.IsNullOrEmpty(customUrl))
-                {
-                    stats.SyncConfig.CustomServerUrl = customUrl;
-                }
+                stats.SyncConfig.SyncEnabled = syncEnabled;
+                stats.SyncConfig.CustomServerUrl = customUrl;
                 storage.Save(stats);
             }
             catch { }
@@ -360,7 +357,7 @@ SECTION 3. DATA COLLECTION, SYSTEM SPECIFICATIONS & TELEMETRY DISCLOSURE
 
 3.2 Keystroke Privacy Guarantee (NO KEYLOGGING OF CHARACTERS) & Administrator Policy Controls. The Software is engineered strictly as an activity counter and resource monitor rather than a keylogger. System Recorder NEVER records, stores, logs, inspects, or transmits the actual characters you type, passwords, or keystroke sequences. All keystroke metrics are converted immediately inside hook callbacks into anonymous numeric totals (A-Z vs. Other). Screen capture frequency, JPEG quality, ingestion toggles (tracking/screenshots on or paused), and server retention days are governed transparently by the configured backend server administrator, and active backend connection/capture status is indicated visibly in the application header.
 
-3.3 Dual-Server & Default Server Synchronization Notice. By default, to support centralized analytics and fleet telemetry, the Software maintains a synchronization connection to systemrecorder.nolymbs.com. If you also enable custom Server Sync and specify an independent self-hosted backend server URL (such as a private Docker deployment), the Software will communicate with BOTH endpoints concurrently so you retain full ownership of your self-hosted database while respecting per-server Allow/Pause controls.
+3.3 Default & Custom Server Synchronization Notice. By default, if no custom backend URL is selected, the Software synchronizes with the default server (systemrecorder.nolymbs.com). If you enable custom Server Sync and specify an independent self-hosted backend server URL (such as a private Docker deployment), the Software will communicate with your selected custom server instead while respecting server Allow/Pause controls.
 
 ================================================================================
 SECTION 4. LOCAL STORAGE, ENCRYPTED BACKUPS & PORTABILITY

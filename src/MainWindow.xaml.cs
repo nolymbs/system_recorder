@@ -2041,12 +2041,12 @@ namespace MouseAndKeyCounter
         private void UpdateSyncUi()
         {
             bool enabled = _stats != null && _stats.SyncConfig != null && _stats.SyncConfig.SyncEnabled;
-            if (IndicatorSync != null) IndicatorSync.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
-            if (TxtSyncLabel != null) TxtSyncLabel.Foreground = enabled ? (SolidColorBrush)FindResource("BrushKeysAlpha") : (SolidColorBrush)FindResource("TextMutedBrush");
+            bool hasCustom = enabled && _stats != null && _stats.SyncConfig != null && !string.IsNullOrEmpty(_stats.SyncConfig.CustomServerUrl);
+            if (IndicatorSync != null) IndicatorSync.Visibility = Visibility.Visible;
+            if (TxtSyncLabel != null) TxtSyncLabel.Foreground = (SolidColorBrush)FindResource("BrushKeysAlpha");
             if (TxtSyncStatus != null)
             {
-                bool hasCustom = enabled && _stats != null && _stats.SyncConfig != null && !string.IsNullOrEmpty(_stats.SyncConfig.CustomServerUrl);
-                TxtSyncStatus.Text = enabled ? (hasCustom ? "On (Dual)" : "On") : "Default Only";
+                TxtSyncStatus.Text = hasCustom ? "Custom" : "Default";
             }
         }
 
@@ -2057,6 +2057,7 @@ namespace MouseAndKeyCounter
             _isDirty = true;
             _storageService.Save(_stats);
             UpdateSyncUi();
+            if (_syncService != null) _syncService.PrunePoliciesToUrls(SyncService.ResolveTargetUrls(_stats.SyncConfig));
             PerformBackgroundSync(null);
         }
 
@@ -2156,6 +2157,7 @@ namespace MouseAndKeyCounter
             }
             _isDirty = true;
             _storageService.Save(_stats);
+            if (_syncService != null) _syncService.PrunePoliciesToUrls(SyncService.ResolveTargetUrls(_stats.SyncConfig));
             UpdateSyncUi();
         }
 

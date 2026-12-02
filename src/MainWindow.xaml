@@ -1035,7 +1035,7 @@
                                 <TextBlock Text="Sync Data to Server" FontSize="15" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
                                 <Button Content="i  Docker Guide" FontSize="11" Height="24" Padding="8,0" HorizontalAlignment="Right" Style="{StaticResource IconButton}" Background="#242933" Foreground="{StaticResource BrushKeysAlpha}" Click="BtnSyncDockerGuide_Click" ToolTip="Open Docker Backend Self-Hosting Guide on GitHub"/>
                             </Grid>
-                            <TextBlock Text="Default telemetry endpoint (systemrecorder.nolymbs.com) stays active automatically. Enter an optional self-hosted backend URL below to sync to both servers simultaneously." FontSize="11.5" TextWrapping="Wrap" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,12"/>
+                            <TextBlock Text="Syncs to your custom backend server below when enabled. If no custom server is configured, it defaults to systemrecorder.nolymbs.com." FontSize="11.5" TextWrapping="Wrap" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,12"/>
 
                             <CheckBox x:Name="ChkSettingsSyncEnabled" Content="Enable Custom Server Sync URL" IsChecked="True" Foreground="White" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,10" Cursor="Hand"/>
 

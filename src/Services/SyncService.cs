@@ -189,6 +189,32 @@ namespace MouseAndKeyCounter.Services
             }
         }
 
+        public void PrunePoliciesToUrls(List<string> activeUrls)
+        {
+            lock (_stateLock)
+            {
+                var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (activeUrls != null)
+                {
+                    for (int i = 0; i < activeUrls.Count; i++)
+                    {
+                        if (!string.IsNullOrEmpty(activeUrls[i]))
+                            keep.Add(activeUrls[i].TrimEnd('/'));
+                    }
+                }
+                var toRemove = new List<string>();
+                foreach (string k in _policiesByUrl.Keys)
+                {
+                    if (!keep.Contains(k)) toRemove.Add(k);
+                }
+                for (int i = 0; i < toRemove.Count; i++)
+                {
+                    _policiesByUrl.Remove(toRemove[i]);
+                }
+                RecomputeAggregatePolicyLocked();
+            }
+        }
+
         public void RecordUrlOffline(string baseUrl)
         {
             if (string.IsNullOrEmpty(baseUrl)) return;
@@ -320,23 +346,23 @@ namespace MouseAndKeyCounter.Services
         }
 
         /// <summary>
-        /// Always includes the default server systemrecorder.nolymbs.com, plus optional custom backend URL (2 URLs total when configured).
+        /// Uses the custom server URL when enabled and configured; otherwise defaults to systemrecorder.nolymbs.com.
         /// </summary>
         public static List<string> ResolveTargetUrls(ServerSyncConfig cfg)
         {
             var urls = new List<string>();
-            urls.Add(ServerSyncConfig.DefaultSyncUrl);
 
             if (cfg != null && cfg.SyncEnabled && !string.IsNullOrWhiteSpace(cfg.CustomServerUrl))
             {
                 string custom = NormalizeBaseUrl(cfg.CustomServerUrl);
-                if (!string.IsNullOrEmpty(custom) &&
-                    !string.Equals(custom, ServerSyncConfig.DefaultSyncUrl, StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrEmpty(custom))
                 {
                     urls.Add(custom);
+                    return urls;
                 }
             }
 
+            urls.Add(ServerSyncConfig.DefaultSyncUrl);
             return urls;
         }
 
