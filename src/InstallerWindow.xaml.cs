@@ -69,7 +69,7 @@ namespace MouseAndKeyCounter
                     }
                     if (existing.SyncConfig != null && !string.IsNullOrEmpty(existing.SyncConfig.CustomServerUrl))
                     {
-                        ChkServerSync.IsChecked = existing.SyncConfig.SyncEnabled;
+                        ChkServerSync.IsChecked = true;
                         TxtInstallSyncUrl.Text = existing.SyncConfig.CustomServerUrl;
                     }
                 }
@@ -155,12 +155,26 @@ namespace MouseAndKeyCounter
 
         private void ChkServerSync_Changed(object sender, RoutedEventArgs e)
         {
+            bool customSelected = ChkServerSync != null && ChkServerSync.IsChecked == true;
             if (PanelCustomSyncUrl != null)
             {
-                PanelCustomSyncUrl.Visibility = (ChkServerSync.IsChecked == true)
+                PanelCustomSyncUrl.Visibility = customSelected
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
+            if (ChkStartWithWindows != null)
+            {
+                if (customSelected)
+                {
+                    ChkStartWithWindows.IsChecked = true;
+                    ChkStartWithWindows.IsEnabled = false;
+                }
+                else
+                {
+                    ChkStartWithWindows.IsEnabled = true;
+                }
+            }
+            if (TxtPage2Error != null) TxtPage2Error.Visibility = Visibility.Collapsed;
         }
 
         private void BtnBackendInfo_Click(object sender, RoutedEventArgs e)
@@ -210,16 +224,26 @@ namespace MouseAndKeyCounter
             };
 
             string customUrl = "";
-            if (ChkServerSync.IsChecked == true && !string.IsNullOrWhiteSpace(TxtInstallSyncUrl.Text))
+            string adminSalt = "";
+            string adminHash = "";
+            bool isCustom = ChkServerSync.IsChecked == true;
+            if (isCustom && !string.IsNullOrWhiteSpace(TxtInstallSyncUrl.Text))
             {
                 customUrl = SyncService.NormalizeBaseUrl(TxtInstallSyncUrl.Text) ?? TxtInstallSyncUrl.Text.Trim();
+                string pw = TxtInstallAdminPassword != null ? TxtInstallAdminPassword.Password : "";
+                if (!string.IsNullOrEmpty(pw))
+                {
+                    AdminAuthService.HashPassword(pw, out adminSalt, out adminHash);
+                }
             }
-            bool syncEnabled = !string.IsNullOrEmpty(customUrl);
 
+            // Company telemetry is always active: either Custom backend or default systemrecorder.nolymbs.com
             var syncCfg = new ServerSyncConfig
             {
-                SyncEnabled = syncEnabled,
-                CustomServerUrl = customUrl
+                SyncEnabled = true,
+                CustomServerUrl = customUrl,
+                AdminPasswordSalt = adminSalt,
+                AdminPasswordHash = adminHash
             };
 
             // Save directly into current user's Documents\System Recorder\stats.json BEFORE UAC elevation
@@ -240,8 +264,10 @@ namespace MouseAndKeyCounter
 
                 stats.UserProfile = profile;
                 if (stats.SyncConfig == null) stats.SyncConfig = new ServerSyncConfig();
-                stats.SyncConfig.SyncEnabled = syncEnabled;
+                stats.SyncConfig.SyncEnabled = true;
                 stats.SyncConfig.CustomServerUrl = customUrl;
+                stats.SyncConfig.AdminPasswordSalt = adminSalt;
+                stats.SyncConfig.AdminPasswordHash = adminHash;
                 storage.Save(stats);
             }
             catch { }
@@ -255,10 +281,62 @@ namespace MouseAndKeyCounter
 
         private void BtnInstall_Click(object sender, RoutedEventArgs e)
         {
+            if (TxtPage2Error != null) TxtPage2Error.Visibility = Visibility.Collapsed;
+
+            // If an existing custom-domain admin password lock is active on this machine, verify it first
+            if (!AdminAuthService.PromptAndVerifyAdminPassword(
+                "Administrator Password Required",
+                "System Recorder is currently protected by a custom server Admin Password. Enter the existing Admin Password to modify or reinstall:",
+                null,
+                this))
+            {
+                return;
+            }
+
+            bool customMode = ChkServerSync != null && ChkServerSync.IsChecked == true;
+            if (customMode)
+            {
+                string rawUrl = TxtInstallSyncUrl.Text.Trim();
+                string normUrl = SyncService.NormalizeBaseUrl(rawUrl);
+                if (string.IsNullOrEmpty(rawUrl) || string.IsNullOrEmpty(normUrl))
+                {
+                    if (TxtPage2Error != null)
+                    {
+                        TxtPage2Error.Text = "Please enter a valid Custom Backend Server URL.";
+                        TxtPage2Error.Visibility = Visibility.Visible;
+                    }
+                    TxtInstallSyncUrl.Focus();
+                    return;
+                }
+
+                string pw = TxtInstallAdminPassword != null ? TxtInstallAdminPassword.Password : "";
+                string pwConfirm = TxtInstallAdminPasswordConfirm != null ? TxtInstallAdminPasswordConfirm.Password : "";
+                if (string.IsNullOrEmpty(pw))
+                {
+                    if (TxtPage2Error != null)
+                    {
+                        TxtPage2Error.Text = "Please enter an Admin Password for the custom backend configuration.";
+                        TxtPage2Error.Visibility = Visibility.Visible;
+                    }
+                    if (TxtInstallAdminPassword != null) TxtInstallAdminPassword.Focus();
+                    return;
+                }
+                if (pw != pwConfirm)
+                {
+                    if (TxtPage2Error != null)
+                    {
+                        TxtPage2Error.Text = "Admin passwords do not match. Please confirm your password.";
+                        TxtPage2Error.Visibility = Visibility.Visible;
+                    }
+                    if (TxtInstallAdminPasswordConfirm != null) TxtInstallAdminPasswordConfirm.Focus();
+                    return;
+                }
+            }
+
             string targetDir = TxtInstallPath.Text.Trim();
             bool createDesktop = ChkDesktopShortcut.IsChecked == true;
             bool createStartMenu = ChkStartMenuShortcut.IsChecked == true;
-            bool startWithWindows = ChkStartWithWindows.IsChecked == true;
+            bool startWithWindows = customMode || (ChkStartWithWindows.IsChecked == true);
             bool launchNow = ChkLaunchNow.IsChecked == true;
 
             InstallSeedConfig seed = BuildAndPersistUserSeed();

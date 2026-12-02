@@ -100,6 +100,7 @@
     <Compile Include="Services\SystemInfoService.cs" />
     <Compile Include="Services\SyncService.cs" />
     <Compile Include="Services\ScreenshotService.cs" />
+    <Compile Include="Services\AdminAuthService.cs" />
   </ItemGroup>
 
   <ItemGroup>

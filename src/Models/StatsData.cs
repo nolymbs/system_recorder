@@ -125,6 +125,8 @@ namespace MouseAndKeyCounter.Models
         public bool SyncEnabled { get; set; }
         public string CustomServerUrl { get; set; }
         public string TransitEncryptionPassword { get; set; }
+        public string AdminPasswordSalt { get; set; }
+        public string AdminPasswordHash { get; set; }
         public string LastSyncUtc { get; set; }
         public int ScreenshotIntervalMinutes { get; set; }
         public int ScreenshotQuality { get; set; }
@@ -138,6 +140,8 @@ namespace MouseAndKeyCounter.Models
             SyncEnabled = true;
             CustomServerUrl = "";
             TransitEncryptionPassword = DefaultTransitPassword;
+            AdminPasswordSalt = "";
+            AdminPasswordHash = "";
             LastSyncUtc = "";
             ScreenshotIntervalMinutes = 5;
             ScreenshotQuality = 30;

@@ -253,6 +253,15 @@ namespace MouseAndKeyCounter.Services
                     CreateShellShortcut(lnk, targetExe, targetDir, "System Recorder - Keystroke, Mouse & System Monitor", targetIcon);
                 }
 
+                bool customLockActive = seed != null && seed.SyncConfig != null &&
+                                        !string.IsNullOrWhiteSpace(seed.SyncConfig.CustomServerUrl) &&
+                                        !string.IsNullOrEmpty(seed.SyncConfig.AdminPasswordHash);
+                if (customLockActive)
+                {
+                    // Custom company backend mode always enforces Start with Windows ON
+                    startWithWindows = true;
+                }
+
                 // 4. Register Windows Startup (Run key under HKCU so it runs without UAC prompt on boot)
                 using (RegistryKey runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
                 {
@@ -277,7 +286,7 @@ namespace MouseAndKeyCounter.Services
                 }
 
                 // 5. Register in Windows "Installed Programs" (Control Panel & Settings Apps list)
-                RegisterInWindowsUninstall(targetDir, targetExe, targetIcon);
+                RegisterInWindowsUninstall(targetDir, targetExe, targetIcon, seed);
 
                 return true;
             }
@@ -288,7 +297,7 @@ namespace MouseAndKeyCounter.Services
             }
         }
 
-        private static void RegisterInWindowsUninstall(string installDir, string exePath, string iconPath)
+        private static void RegisterInWindowsUninstall(string installDir, string exePath, string iconPath, InstallSeedConfig seed)
         {
             // Register in HKLM if running with admin rights
             try
@@ -298,7 +307,7 @@ namespace MouseAndKeyCounter.Services
                 {
                     if (key != null)
                     {
-                        WriteUninstallValues(key, installDir, exePath);
+                        WriteUninstallValues(key, installDir, exePath, seed);
                     }
                 }
             }
@@ -312,14 +321,14 @@ namespace MouseAndKeyCounter.Services
                 {
                     if (key != null)
                     {
-                        WriteUninstallValues(key, installDir, exePath);
+                        WriteUninstallValues(key, installDir, exePath, seed);
                     }
                 }
             }
             catch { }
         }
 
-        private static void WriteUninstallValues(RegistryKey key, string installDir, string exePath)
+        private static void WriteUninstallValues(RegistryKey key, string installDir, string exePath, InstallSeedConfig seed)
         {
             key.SetValue("DisplayName", AppDisplayName);
             key.SetValue("DisplayVersion", AppVersion);
@@ -333,6 +342,23 @@ namespace MouseAndKeyCounter.Services
             key.SetValue("URLInfoAbout", "https://github.com/nolymbs/system_recorder");
             key.SetValue("NoModify", 1, RegistryValueKind.DWord);
             key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+
+            bool hasCustomLock = seed != null && seed.SyncConfig != null &&
+                                 !string.IsNullOrWhiteSpace(seed.SyncConfig.CustomServerUrl) &&
+                                 !string.IsNullOrEmpty(seed.SyncConfig.AdminPasswordSalt) &&
+                                 !string.IsNullOrEmpty(seed.SyncConfig.AdminPasswordHash);
+            if (hasCustomLock)
+            {
+                key.SetValue("CustomServerLock", 1, RegistryValueKind.DWord);
+                key.SetValue("AdminLockSalt", seed.SyncConfig.AdminPasswordSalt);
+                key.SetValue("AdminLockHash", seed.SyncConfig.AdminPasswordHash);
+            }
+            else
+            {
+                key.DeleteValue("CustomServerLock", false);
+                key.DeleteValue("AdminLockSalt", false);
+                key.DeleteValue("AdminLockHash", false);
+            }
 
             try
             {
@@ -363,6 +389,15 @@ namespace MouseAndKeyCounter.Services
 
         public static bool PerformUninstall(bool silent)
         {
+            string lockSalt, lockHash;
+            bool isLocked = AdminAuthService.IsCustomServerLockEnabled(null, out lockSalt, out lockHash);
+
+            if (silent && isLocked)
+            {
+                // Cannot silently bypass custom-domain admin password protection
+                return false;
+            }
+
             if (!silent)
             {
                 MessageBoxResult result = MessageBox.Show(
@@ -377,7 +412,7 @@ namespace MouseAndKeyCounter.Services
                 }
             }
 
-            // If installed in Program Files and not running as admin, relaunch with elevation
+            // If installed in Program Files and not running as admin, relaunch with elevation first
             string progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
             string currentExe = Process.GetCurrentProcess().MainModule.FileName;
             if (currentExe.StartsWith(progFiles, StringComparison.OrdinalIgnoreCase) && !IsAdministrator())
@@ -389,8 +424,18 @@ namespace MouseAndKeyCounter.Services
                 }
             }
 
+            if (!AdminAuthService.PromptAndVerifyAdminPassword(
+                "Admin Password Required to Uninstall",
+                "System Recorder is locked to a custom company server. Enter the initial Admin Password to uninstall:",
+                null))
+            {
+                return false;
+            }
+
             try
             {
+                // Stop running background instance first so files are not locked
+                CloseRunningInstances();
                 // 1. Remove Desktop and Start Menu Shortcuts
                 string desktopLnk = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),

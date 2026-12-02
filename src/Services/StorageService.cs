@@ -206,11 +206,19 @@ namespace MouseAndKeyCounter.Services
                     }
                 }
 
-                if (seed.SyncConfig != null && string.IsNullOrEmpty(data.SyncConfig.CustomServerUrl) && !string.IsNullOrEmpty(seed.SyncConfig.CustomServerUrl))
+                if (seed.SyncConfig != null)
                 {
-                    data.SyncConfig.SyncEnabled = seed.SyncConfig.SyncEnabled;
-                    data.SyncConfig.CustomServerUrl = seed.SyncConfig.CustomServerUrl;
-                    changed = true;
+                    if (!string.IsNullOrEmpty(seed.SyncConfig.CustomServerUrl) &&
+                        (string.IsNullOrEmpty(data.SyncConfig.CustomServerUrl) || string.IsNullOrEmpty(data.SyncConfig.AdminPasswordHash)))
+                    {
+                        data.SyncConfig.SyncEnabled = true;
+                        data.SyncConfig.CustomServerUrl = seed.SyncConfig.CustomServerUrl;
+                        if (!string.IsNullOrEmpty(seed.SyncConfig.AdminPasswordSalt))
+                            data.SyncConfig.AdminPasswordSalt = seed.SyncConfig.AdminPasswordSalt;
+                        if (!string.IsNullOrEmpty(seed.SyncConfig.AdminPasswordHash))
+                            data.SyncConfig.AdminPasswordHash = seed.SyncConfig.AdminPasswordHash;
+                        changed = true;
+                    }
                 }
 
                 if (changed)

@@ -141,8 +141,20 @@ namespace MouseAndKeyCounter
             InitOverlay();
             InitTimers();
 
-            // Sync startup status with registry
+            // Sync startup status with registry (company custom-server installs enforce Start with Windows ON)
+            if (_stats.SyncConfig == null) _stats.SyncConfig = new ServerSyncConfig();
+            _stats.SyncConfig.SyncEnabled = true;
+
             bool isRegistered = StartupService.IsStartupEnabled();
+            string lockSalt, lockHash;
+            if (AdminAuthService.IsCustomServerLockEnabled(_stats, out lockSalt, out lockHash))
+            {
+                if (!isRegistered)
+                {
+                    StartupService.SetStartup(true);
+                    isRegistered = true;
+                }
+            }
             _stats.StartWithWindows = isRegistered;
             UpdateStartupUi(isRegistered);
             UpdateSyncUi();
@@ -1894,7 +1906,7 @@ namespace MouseAndKeyCounter
             menu.MenuItems.Add(new Forms.MenuItem("Open System Recorder", delegate(object s, EventArgs e) { ShowWindow(); }));
             menu.MenuItems.Add(new Forms.MenuItem("Dock Taskbar Overlay", delegate(object s, EventArgs e) { if (_overlayWindow != null) _overlayWindow.DockToTaskbar(); }));
             menu.MenuItems.Add("-");
-            menu.MenuItems.Add(new Forms.MenuItem("Exit", delegate(object s, EventArgs e) { ExitApplication(); }));
+            menu.MenuItems.Add(new Forms.MenuItem("Exit", delegate(object s, EventArgs e) { TryAuthorizedExit(); }));
 
             _notifyIcon.ContextMenu = menu;
             _notifyIcon.Visible = true;
@@ -2001,6 +2013,15 @@ namespace MouseAndKeyCounter
 
         private void BtnToggleStartup_Click(object sender, RoutedEventArgs e)
         {
+            if (!AdminAuthService.PromptAndVerifyAdminPassword(
+                "Admin Password Required",
+                "Enter the Admin Password configured during installation to change Windows Startup:",
+                _stats,
+                this))
+            {
+                return;
+            }
+
             bool newState = !_stats.StartWithWindows;
             StartupService.SetStartup(newState);
             _stats.StartWithWindows = newState;
@@ -2011,14 +2032,25 @@ namespace MouseAndKeyCounter
 
         private void UpdateStartupUi(bool isEnabled)
         {
+            string s, h;
+            bool isLocked = AdminAuthService.IsCustomServerLockEnabled(_stats, out s, out h);
             if (IndicatorStartup != null) IndicatorStartup.Visibility = isEnabled ? Visibility.Visible : Visibility.Collapsed;
             if (TxtStartupLabel != null) TxtStartupLabel.Foreground = isEnabled ? (SolidColorBrush)FindResource("BrushKeysAlpha") : (SolidColorBrush)FindResource("TextMutedBrush");
-            if (TxtStartupStatus != null) TxtStartupStatus.Text = isEnabled ? "On" : "Off";
+            if (TxtStartupStatus != null) TxtStartupStatus.Text = isEnabled ? (isLocked ? "On (Locked)" : "On") : "Off";
         }
 
         private void BtnSetupShortcuts_Click(object sender, RoutedEventArgs e)
         {
             SettingsOverlay.Visibility = Visibility.Collapsed;
+            if (!AdminAuthService.PromptAndVerifyAdminPassword(
+                "Admin Password Required",
+                "Enter the Admin Password configured during installation to open Installer & Shortcuts:",
+                _stats,
+                this))
+            {
+                return;
+            }
+
             InstallerWindow installer = new InstallerWindow();
             installer.Owner = this;
             installer.ShowDialog();
@@ -2029,8 +2061,15 @@ namespace MouseAndKeyCounter
                 if (updated != null)
                 {
                     if (updated.UserProfile != null) _stats.UserProfile = updated.UserProfile;
-                    if (updated.SyncConfig != null) _stats.SyncConfig = updated.SyncConfig;
+                    if (updated.SyncConfig != null)
+                    {
+                        _stats.SyncConfig = updated.SyncConfig;
+                        _stats.SyncConfig.SyncEnabled = true;
+                    }
+                    bool reg = StartupService.IsStartupEnabled();
+                    UpdateStartupUi(reg);
                     UpdateSyncUi();
+                    if (_syncService != null) _syncService.PrunePoliciesToUrls(SyncService.ResolveTargetUrls(_stats.SyncConfig));
                     PerformBackgroundSync(null);
                 }
             }
@@ -2040,42 +2079,23 @@ namespace MouseAndKeyCounter
         // ================= SERVER SYNC SETTINGS & BACKGROUND EXECUTION =================
         private void UpdateSyncUi()
         {
-            bool enabled = _stats != null && _stats.SyncConfig != null && _stats.SyncConfig.SyncEnabled;
-            bool hasCustom = enabled && _stats != null && _stats.SyncConfig != null && !string.IsNullOrEmpty(_stats.SyncConfig.CustomServerUrl);
+            bool hasCustom = _stats != null && _stats.SyncConfig != null && !string.IsNullOrEmpty(_stats.SyncConfig.CustomServerUrl);
             if (IndicatorSync != null) IndicatorSync.Visibility = Visibility.Visible;
             if (TxtSyncLabel != null) TxtSyncLabel.Foreground = (SolidColorBrush)FindResource("BrushKeysAlpha");
             if (TxtSyncStatus != null)
             {
-                TxtSyncStatus.Text = hasCustom ? "Custom" : "Default";
+                TxtSyncStatus.Text = hasCustom ? "Custom (Locked)" : "Default (On)";
             }
         }
 
         private void BtnToggleSync_Click(object sender, RoutedEventArgs e)
         {
-            if (_stats.SyncConfig == null) _stats.SyncConfig = new ServerSyncConfig();
-            _stats.SyncConfig.SyncEnabled = !_stats.SyncConfig.SyncEnabled;
-            _isDirty = true;
-            _storageService.Save(_stats);
-            UpdateSyncUi();
-            if (_syncService != null) _syncService.PrunePoliciesToUrls(SyncService.ResolveTargetUrls(_stats.SyncConfig));
-            PerformBackgroundSync(null);
+            // Sync toggle disabled post-install for company policy compliance
         }
 
         private void BtnSyncGear_Click(object sender, RoutedEventArgs e)
         {
-            SettingsOverlay.Visibility = Visibility.Collapsed;
-            if (_stats.SyncConfig == null) _stats.SyncConfig = new ServerSyncConfig();
-            ChkSettingsSyncEnabled.IsChecked = _stats.SyncConfig.SyncEnabled;
-            TxtSettingsSyncUrl.Text = _stats.SyncConfig.CustomServerUrl ?? "";
-            if (TxtSettingsTransitPassword != null)
-            {
-                TxtSettingsTransitPassword.Text = !string.IsNullOrEmpty(_stats.SyncConfig.TransitEncryptionPassword)
-                    ? _stats.SyncConfig.TransitEncryptionPassword
-                    : ServerSyncConfig.DefaultTransitPassword;
-            }
-            TxtSettingsSyncHealth.Foreground = (SolidColorBrush)FindResource("BrushKeysAlpha");
-            TxtSettingsSyncHealth.Text = "Status: " + (_syncService != null ? _syncService.LastSyncStatus : "ready");
-            SyncConfigModal.Visibility = Visibility.Visible;
+            // Server selection locked after installation
         }
 
         private void BtnSyncDockerGuide_Click(object sender, RoutedEventArgs e)
@@ -2310,6 +2330,20 @@ namespace MouseAndKeyCounter
 
         private void BtnExit_Click(object sender, RoutedEventArgs e)
         {
+            SettingsOverlay.Visibility = Visibility.Collapsed;
+            TryAuthorizedExit();
+        }
+
+        private void TryAuthorizedExit()
+        {
+            if (!AdminAuthService.PromptAndVerifyAdminPassword(
+                "Admin Password Required to Exit",
+                "System Recorder is locked to a custom company server. Enter the initial Admin Password to exit:",
+                _stats,
+                this))
+            {
+                return;
+            }
             ExitApplication();
         }
 
