@@ -1635,10 +1635,11 @@ async def admin_change_password(request: Request):
 @app.get("/adminnn/settings", response_class=HTMLResponse)
 @app.get("/adminnn/settings/", response_class=HTMLResponse)
 def admin_panel(request: Request, error: Optional[str] = None):
+    no_cache = {"Cache-Control": "no-store, no-cache, must-revalidate"}
     if not is_authenticated(request):
         err_html = '<div class="err">Invalid username or password.</div>' if error else ""
-        return HTMLResponse(_render_branded_html(LOGIN_HTML, err_html))
-    return HTMLResponse(_render_branded_html(ADMIN_DASHBOARD_HTML))
+        return HTMLResponse(_render_branded_html(LOGIN_HTML, err_html), headers=no_cache)
+    return HTMLResponse(_render_branded_html(ADMIN_DASHBOARD_HTML), headers=no_cache)
 
 
 @app.post("/adminnn/login")
@@ -2240,11 +2241,11 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
   .shot-size { color: var(--subtle); font-size: 10.5px; }
 
   /* Fullscreen Lightbox Modal */
-  .shot-modal { position: fixed; inset: 0; background: rgba(10, 11, 14, 0.92); z-index: 9999; display: none; flex-direction: column; align-items: center; justify-content: center; padding: 20px; }
+  .shot-modal { position: fixed; inset: 0; background: rgba(10, 11, 14, 0.94); z-index: 99999; display: none; flex-direction: column; align-items: center; justify-content: center; padding: 20px; }
   .shot-modal.open { display: flex; }
   .shot-modal-bar { width: 100%; max-width: 1200px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 10px; flex-wrap: wrap; }
   .shot-modal-stage { width: 94vw; height: 82vh; overflow: hidden; display: flex; align-items: center; justify-content: center; position: relative; border-radius: 8px; touch-action: none; user-select: none; }
-  .shot-modal-img { max-width: 100%; max-height: 100%; border-radius: 8px; border: 1px solid var(--border); box-shadow: 0 20px 60px rgba(0,0,0,0.8); background: #000; transform-origin: center center; will-change: transform; user-select: none; -webkit-user-drag: none; cursor: zoom-in; }
+  .shot-modal-img { max-width: 100%; max-height: 100%; border-radius: 8px; border: 1px solid var(--border); box-shadow: 0 20px 60px rgba(0,0,0,0.8); background: #000; transform-origin: center center; user-select: none; -webkit-user-drag: none; cursor: zoom-in; }
   .shot-modal-img.zoomed { cursor: grab; }
   .shot-modal-img.zoomed.dragging { cursor: grabbing; }
 
@@ -2615,24 +2616,6 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- SCREENSHOT LIGHTBOX MODAL -->
-  <div class="shot-modal" id="shotModal" onclick="if(event.target===this && !shotWasDragged)closeShotModal()">
-    <div class="shot-modal-bar">
-      <div id="shotModalCaption" style="font-size:13.5px;font-weight:700;color:#fff;">-</div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <span id="shotZoomBadge" style="font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;">100%</span>
-        <button class="btn" onclick="resetShotZoom()">Reset</button>
-        <button class="btn" onclick="navShot(-1)">‹ Prev</button>
-        <button class="btn" onclick="navShot(1)">Next ›</button>
-        <button class="btn btn-danger" onclick="deleteModalShot()">Delete</button>
-        <button class="btn" onclick="closeShotModal()">Close ✕</button>
-      </div>
-    </div>
-    <div class="shot-modal-stage" id="shotModalStage" onclick="if(event.target===this && !shotWasDragged)closeShotModal()">
-      <img id="shotModalImg" class="shot-modal-img" src="" alt="Screenshot preview" draggable="false">
-    </div>
-  </div>
-
   <!-- RIGHT PANEL: LIVE MONITOR -->
   <div class="right-pane">
     <div style="font-size:11px;font-weight:700;color:var(--subtle);margin-bottom:12px;">LIVE MONITOR</div>
@@ -2667,6 +2650,26 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div class="kv"><span class="k">Downloaded:</span><span id="liveDlToday" style="color:var(--cyan);">0 B</span></div>
       <div class="kv"><span class="k">Uploaded:</span><span id="liveUlToday" style="color:var(--violet);">0 B</span></div>
     </div>
+  </div>
+</div>
+
+<!-- SCREENSHOT LIGHTBOX MODAL -->
+<div class="shot-modal" id="shotModal" onclick="if(event.target===this && !shotWasDragged)closeShotModal()">
+  <div class="shot-modal-bar">
+    <div id="shotModalCaption" style="font-size:13.5px;font-weight:700;color:#fff;">-</div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <button class="btn" onclick="zoomShotBy(1/1.25)" title="Zoom out (-)">−</button>
+      <span id="shotZoomBadge" style="font-size:11.5px;color:var(--muted);min-width:40px;text-align:center;font-variant-numeric:tabular-nums;">100%</span>
+      <button class="btn" onclick="zoomShotBy(1.25)" title="Zoom in (+)">+</button>
+      <button class="btn" onclick="resetShotZoom()">Reset</button>
+      <button class="btn" onclick="navShot(-1)">‹ Prev</button>
+      <button class="btn" onclick="navShot(1)">Next ›</button>
+      <button class="btn btn-danger" onclick="deleteModalShot()">Delete</button>
+      <button class="btn" onclick="closeShotModal()">Close ✕</button>
+    </div>
+  </div>
+  <div class="shot-modal-stage" id="shotModalStage" onclick="if(event.target===this && !shotWasDragged)closeShotModal()">
+    <img id="shotModalImg" class="shot-modal-img" src="" alt="Screenshot preview" draggable="false">
   </div>
 </div>
 
@@ -3656,12 +3659,43 @@ function resetShotZoom() {
   applyShotTransform();
 }
 
+function setShotZoomAtPoint(nextScale, clientX, clientY) {
+  const stage = document.getElementById('shotModalStage');
+  const oldScale = shotZoom;
+  nextScale = Math.max(1, Math.min(8, nextScale));
+  if (nextScale < 1.03) {
+    resetShotZoom();
+    return;
+  }
+  if (stage && typeof clientX === 'number' && typeof clientY === 'number') {
+    const rect = stage.getBoundingClientRect();
+    const cx = clientX - (rect.left + rect.width / 2);
+    const cy = clientY - (rect.top + rect.height / 2);
+    const ratio = nextScale / oldScale;
+    shotPanX = cx - (cx - shotPanX) * ratio;
+    shotPanY = cy - (cy - shotPanY) * ratio;
+  }
+  shotZoom = nextScale;
+  applyShotTransform();
+}
+
+function zoomShotBy(factor) {
+  const stage = document.getElementById('shotModalStage');
+  if (!stage) return;
+  const rect = stage.getBoundingClientRect();
+  let nextScale = shotZoom * factor;
+  if (factor < 1 && nextScale < 1.05) nextScale = 1;
+  setShotZoomAtPoint(nextScale, rect.left + rect.width / 2, rect.top + rect.height / 2);
+}
+
 function openShotModal(idx) {
   if (idx < 0 || idx >= currentShots.length) return;
   currentShotIndex = idx;
   const s = currentShots[idx];
   resetShotZoom();
-  document.getElementById('shotModalImg').src = '/adminnn/api/screenshot/' + s.id;
+  const img = document.getElementById('shotModalImg');
+  img.onload = () => applyShotTransform();
+  img.src = '/adminnn/api/screenshot/' + s.id;
   document.getElementById('shotModalCaption').textContent = `${s.captured_date} · ${s.captured_time} (24h) · ${fmtBytes(s.file_size)} · #${idx + 1} of ${currentShots.length}`;
   document.getElementById('shotModal').classList.add('open');
 }
@@ -3679,31 +3713,31 @@ function closeShotModal() {
   const img = document.getElementById('shotModalImg');
   if (!modal || !stage || !img) return;
 
-  modal.addEventListener('wheel', e => {
+  window.addEventListener('wheel', e => {
     if (!modal.classList.contains('open')) return;
+    let dy = e.deltaY;
+    if (e.deltaMode === 1) dy *= 40;
+    else if (e.deltaMode === 2) dy *= 400;
+    if (!dy) return;
     e.preventDefault();
-    const oldScale = shotZoom;
-    const factor = e.deltaY < 0 ? 1.18 : (1 / 1.18);
-    let nextScale = Math.max(1, Math.min(8, oldScale * factor));
-    if (nextScale < 1.03 && e.deltaY > 0) nextScale = 1;
-    if (nextScale === 1) {
-      shotZoom = 1;
-      shotPanX = 0;
-      shotPanY = 0;
-      applyShotTransform();
-      return;
-    }
-    const rect = stage.getBoundingClientRect();
-    const cx = e.clientX - (rect.left + rect.width / 2);
-    const cy = e.clientY - (rect.top + rect.height / 2);
-    const ratio = nextScale / oldScale;
-    shotPanX = cx - (cx - shotPanX) * ratio;
-    shotPanY = cy - (cy - shotPanY) * ratio;
-    shotZoom = nextScale;
-    applyShotTransform();
-  }, { passive: false });
+    e.stopPropagation();
+    const step = Math.min(0.4, Math.max(0.08, Math.abs(dy) / 500));
+    const factor = dy < 0 ? (1 + step) : (1 / (1 + step));
+    let nextScale = shotZoom * factor;
+    if (dy > 0 && nextScale < 1.04) nextScale = 1;
+    setShotZoomAtPoint(nextScale, e.clientX, e.clientY);
+  }, { passive: false, capture: true });
 
-  img.addEventListener('mousedown', e => {
+  img.addEventListener('dblclick', e => {
+    e.preventDefault();
+    if (shotZoom > 1.05) {
+      resetShotZoom();
+    } else {
+      setShotZoomAtPoint(2.5, e.clientX, e.clientY);
+    }
+  });
+
+  const startDrag = e => {
     if (e.button !== 0 || shotZoom <= 1.01) return;
     e.preventDefault();
     isDraggingShot = true;
@@ -3713,6 +3747,11 @@ function closeShotModal() {
     shotDragOriginX = e.clientX - shotPanX;
     shotDragOriginY = e.clientY - shotPanY;
     applyShotTransform();
+  };
+  img.addEventListener('mousedown', startDrag);
+  stage.addEventListener('mousedown', e => {
+    if (e.target === img || shotZoom <= 1.01) return;
+    startDrag(e);
   });
 
   window.addEventListener('mousemove', e => {
@@ -3756,6 +3795,9 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeShotModal();
   else if (e.key === 'ArrowLeft') navShot(-1);
   else if (e.key === 'ArrowRight') navShot(1);
+  else if (e.key === '+' || e.key === '=') zoomShotBy(1.25);
+  else if (e.key === '-' || e.key === '_') zoomShotBy(1 / 1.25);
+  else if (e.key === '0') resetShotZoom();
 });
 
 loadDevices();
