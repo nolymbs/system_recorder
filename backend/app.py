@@ -2242,8 +2242,11 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
   /* Fullscreen Lightbox Modal */
   .shot-modal { position: fixed; inset: 0; background: rgba(10, 11, 14, 0.92); z-index: 9999; display: none; flex-direction: column; align-items: center; justify-content: center; padding: 20px; }
   .shot-modal.open { display: flex; }
-  .shot-modal-bar { width: 100%; max-width: 1200px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 10px; }
-  .shot-modal-img { max-width: 94vw; max-height: 82vh; border-radius: 8px; border: 1px solid var(--border); box-shadow: 0 20px 60px rgba(0,0,0,0.8); background: #000; }
+  .shot-modal-bar { width: 100%; max-width: 1200px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 10px; flex-wrap: wrap; }
+  .shot-modal-stage { width: 94vw; height: 82vh; overflow: hidden; display: flex; align-items: center; justify-content: center; position: relative; border-radius: 8px; touch-action: none; user-select: none; }
+  .shot-modal-img { max-width: 100%; max-height: 100%; border-radius: 8px; border: 1px solid var(--border); box-shadow: 0 20px 60px rgba(0,0,0,0.8); background: #000; transform-origin: center center; will-change: transform; user-select: none; -webkit-user-drag: none; cursor: zoom-in; }
+  .shot-modal-img.zoomed { cursor: grab; }
+  .shot-modal-img.zoomed.dragging { cursor: grabbing; }
 
   /* Dedicated Devices Page & Toggle Switches */
   .nav-group { display: flex; gap: 6px; margin-left: 12px; }
@@ -2613,17 +2616,21 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
   </div>
 
   <!-- SCREENSHOT LIGHTBOX MODAL -->
-  <div class="shot-modal" id="shotModal" onclick="if(event.target===this)closeShotModal()">
+  <div class="shot-modal" id="shotModal" onclick="if(event.target===this && !shotWasDragged)closeShotModal()">
     <div class="shot-modal-bar">
       <div id="shotModalCaption" style="font-size:13.5px;font-weight:700;color:#fff;">-</div>
-      <div style="display:flex;gap:8px;">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span id="shotZoomBadge" style="font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;">100%</span>
+        <button class="btn" onclick="resetShotZoom()">Reset</button>
         <button class="btn" onclick="navShot(-1)">‹ Prev</button>
         <button class="btn" onclick="navShot(1)">Next ›</button>
         <button class="btn btn-danger" onclick="deleteModalShot()">Delete</button>
         <button class="btn" onclick="closeShotModal()">Close ✕</button>
       </div>
     </div>
-    <img id="shotModalImg" class="shot-modal-img" src="" alt="Screenshot preview">
+    <div class="shot-modal-stage" id="shotModalStage" onclick="if(event.target===this && !shotWasDragged)closeShotModal()">
+      <img id="shotModalImg" class="shot-modal-img" src="" alt="Screenshot preview" draggable="false">
+    </div>
   </div>
 
   <!-- RIGHT PANEL: LIVE MONITOR -->
@@ -3604,20 +3611,129 @@ async function loadScreenshots(showLoading) {
   }
 }
 
+let shotZoom = 1;
+let shotPanX = 0;
+let shotPanY = 0;
+let isDraggingShot = false;
+let shotDragOriginX = 0;
+let shotDragOriginY = 0;
+let shotDragRawX = 0;
+let shotDragRawY = 0;
+let shotWasDragged = false;
+
+function clampShotPan() {
+  if (shotZoom <= 1) {
+    shotPanX = 0;
+    shotPanY = 0;
+    return;
+  }
+  const img = document.getElementById('shotModalImg');
+  const stage = document.getElementById('shotModalStage');
+  if (!img || !stage) return;
+  const maxX = Math.max(80, ((img.clientWidth * shotZoom) - stage.clientWidth * 0.3) / 2);
+  const maxY = Math.max(80, ((img.clientHeight * shotZoom) - stage.clientHeight * 0.3) / 2);
+  shotPanX = Math.max(-maxX, Math.min(maxX, shotPanX));
+  shotPanY = Math.max(-maxY, Math.min(maxY, shotPanY));
+}
+
+function applyShotTransform() {
+  const img = document.getElementById('shotModalImg');
+  const badge = document.getElementById('shotZoomBadge');
+  if (!img) return;
+  clampShotPan();
+  img.style.transform = `translate(${shotPanX.toFixed(1)}px, ${shotPanY.toFixed(1)}px) scale(${shotZoom.toFixed(3)})`;
+  img.classList.toggle('zoomed', shotZoom > 1.01);
+  img.classList.toggle('dragging', isDraggingShot);
+  if (badge) badge.textContent = Math.round(shotZoom * 100) + '%';
+}
+
+function resetShotZoom() {
+  shotZoom = 1;
+  shotPanX = 0;
+  shotPanY = 0;
+  isDraggingShot = false;
+  shotWasDragged = false;
+  applyShotTransform();
+}
+
 function openShotModal(idx) {
   if (idx < 0 || idx >= currentShots.length) return;
   currentShotIndex = idx;
   const s = currentShots[idx];
+  resetShotZoom();
   document.getElementById('shotModalImg').src = '/adminnn/api/screenshot/' + s.id;
   document.getElementById('shotModalCaption').textContent = `${s.captured_date} · ${s.captured_time} (24h) · ${fmtBytes(s.file_size)} · #${idx + 1} of ${currentShots.length}`;
   document.getElementById('shotModal').classList.add('open');
 }
 
 function closeShotModal() {
+  resetShotZoom();
   document.getElementById('shotModal').classList.remove('open');
   document.getElementById('shotModalImg').src = '';
   currentShotIndex = -1;
 }
+
+(function initShotZoomPan() {
+  const modal = document.getElementById('shotModal');
+  const stage = document.getElementById('shotModalStage');
+  const img = document.getElementById('shotModalImg');
+  if (!modal || !stage || !img) return;
+
+  modal.addEventListener('wheel', e => {
+    if (!modal.classList.contains('open')) return;
+    e.preventDefault();
+    const oldScale = shotZoom;
+    const factor = e.deltaY < 0 ? 1.18 : (1 / 1.18);
+    let nextScale = Math.max(1, Math.min(8, oldScale * factor));
+    if (nextScale < 1.03 && e.deltaY > 0) nextScale = 1;
+    if (nextScale === 1) {
+      shotZoom = 1;
+      shotPanX = 0;
+      shotPanY = 0;
+      applyShotTransform();
+      return;
+    }
+    const rect = stage.getBoundingClientRect();
+    const cx = e.clientX - (rect.left + rect.width / 2);
+    const cy = e.clientY - (rect.top + rect.height / 2);
+    const ratio = nextScale / oldScale;
+    shotPanX = cx - (cx - shotPanX) * ratio;
+    shotPanY = cy - (cy - shotPanY) * ratio;
+    shotZoom = nextScale;
+    applyShotTransform();
+  }, { passive: false });
+
+  img.addEventListener('mousedown', e => {
+    if (e.button !== 0 || shotZoom <= 1.01) return;
+    e.preventDefault();
+    isDraggingShot = true;
+    shotWasDragged = false;
+    shotDragRawX = e.clientX;
+    shotDragRawY = e.clientY;
+    shotDragOriginX = e.clientX - shotPanX;
+    shotDragOriginY = e.clientY - shotPanY;
+    applyShotTransform();
+  });
+
+  window.addEventListener('mousemove', e => {
+    if (!isDraggingShot) return;
+    if (Math.abs(e.clientX - shotDragRawX) > 3 || Math.abs(e.clientY - shotDragRawY) > 3) {
+      shotWasDragged = true;
+    }
+    shotPanX = e.clientX - shotDragOriginX;
+    shotPanY = e.clientY - shotDragOriginY;
+    applyShotTransform();
+  });
+
+  const endDrag = () => {
+    if (!isDraggingShot) return;
+    isDraggingShot = false;
+    applyShotTransform();
+    setTimeout(() => { shotWasDragged = false; }, 0);
+  };
+  window.addEventListener('mouseup', endDrag);
+  window.addEventListener('blur', endDrag);
+})();
 
 function navShot(delta) {
   if (currentShots.length === 0 || currentShotIndex < 0) return;
