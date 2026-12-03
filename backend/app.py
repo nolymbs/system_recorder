@@ -2,6 +2,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import html as html_lib
 import io
 import json
 import os
@@ -9,10 +10,11 @@ import re
 import secrets
 import shutil
 import sqlite3
+import threading
 import time
 import uuid
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs
 
@@ -27,8 +29,13 @@ except Exception:
     ImageOps = None  # type: ignore
 
 DB_PATH = os.environ.get("DB_PATH", "/app/data/system_recorder.db")
+DATA_DIR = os.path.dirname(os.path.abspath(DB_PATH)) or "/app/data"
 CONFIG_PATH = os.environ.get("CONFIG_PATH", "/app/config")
-SCREENSHOTS_DIR = os.environ.get("SCREENSHOTS_DIR", os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "screenshots"))
+SCREENSHOTS_DIR = os.environ.get("SCREENSHOTS_DIR", os.path.join(DATA_DIR, "screenshots"))
+DEVICES_DATA_DIR = os.environ.get("DEVICES_DATA_DIR", os.path.join(DATA_DIR, "devices"))
+ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+BRANDING_DIR = os.path.join(CONFIG_PATH, "branding")
+
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "changeme123")
 UPLOAD_ENCRYPTION_PASSWORD = os.environ.get("UPLOAD_ENCRYPTION_PASSWORD", "SystemRecorderTransitKey2026")
@@ -37,9 +44,15 @@ REQUIRE_TRANSIT_ENCRYPTION = os.environ.get("REQUIRE_TRANSIT_ENCRYPTION", "false
 SESSION_COOKIE_NAME = "sr_admin_session"
 SESSION_TTL_SECONDS = 86400 * 7
 
+DEFAULT_COMPANY_NAME = "nolymbs"
+LOGO_MAX_WIDTH = 256
+LOGO_MAX_HEIGHT = 64
+MAX_BRANDING_UPLOAD_BYTES = 2 * 1024 * 1024
+
 DEFAULT_SHOT_INTERVAL_MINS = 5
 DEFAULT_SHOT_QUALITY = 30
 DEFAULT_SHOT_RETENTION_DAYS = 7
+DEFAULT_STATS_RETENTION_DAYS = 365
 THUMB_MAX_WIDTH = 420
 THUMB_MAX_HEIGHT = 260
 THUMB_JPEG_QUALITY = 72
@@ -48,33 +61,84 @@ MAX_SINGLE_IMAGE_BYTES = 25 * 1024 * 1024
 
 app = FastAPI(title="System Recorder Backend", docs_url=None, redoc_url=None)
 _retention_task: Optional[asyncio.Task] = None
+_config_lock = threading.Lock()
+
+
+def _config_file_path() -> str:
+    return os.path.join(CONFIG_PATH, "config.json")
+
+
+def _load_runtime_config() -> Dict[str, Any]:
+    cfg_file = _config_file_path()
+    with _config_lock:
+        if os.path.exists(cfg_file):
+            try:
+                with open(cfg_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, dict):
+                        return data
+            except Exception:
+                pass
+    return {}
+
+
+def _save_runtime_config(cfg: Dict[str, Any]) -> None:
+    os.makedirs(CONFIG_PATH, exist_ok=True)
+    cfg_file = _config_file_path()
+    tmp_file = cfg_file + ".tmp"
+    with _config_lock:
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+        os.replace(tmp_file, cfg_file)
+
+
+def _hash_admin_password(password: str, salt_hex: Optional[str] = None) -> Tuple[str, str]:
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 200_000)
+    return salt.hex(), dk.hex()
+
+
+def verify_admin_credentials(username: str, password: str) -> bool:
+    if not hmac.compare_digest((username or "").strip(), ADMIN_USERNAME):
+        return False
+    cfg = _load_runtime_config()
+    salt_hex = cfg.get("admin_password_salt")
+    hash_hex = cfg.get("admin_password_hash")
+    if isinstance(salt_hex, str) and isinstance(hash_hex, str) and salt_hex and hash_hex:
+        try:
+            _, cand_hex = _hash_admin_password(password or "", salt_hex)
+            return hmac.compare_digest(cand_hex, hash_hex)
+        except Exception:
+            return False
+    return hmac.compare_digest(password or "", ADMIN_PASSWORD)
 
 
 def ensure_dirs_and_secret() -> str:
-    db_dir = os.path.dirname(os.path.abspath(DB_PATH))
-    if db_dir:
-        os.makedirs(db_dir, exist_ok=True)
+    if DATA_DIR:
+        os.makedirs(DATA_DIR, exist_ok=True)
     os.makedirs(CONFIG_PATH, exist_ok=True)
+    os.makedirs(BRANDING_DIR, exist_ok=True)
     os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
+    os.makedirs(DEVICES_DATA_DIR, exist_ok=True)
 
-    cfg_file = os.path.join(CONFIG_PATH, "config.json")
-    cfg: Dict[str, Any] = {}
-    if os.path.exists(cfg_file):
-        try:
-            with open(cfg_file, "r", encoding="utf-8") as f:
-                cfg = json.load(f) or {}
-        except Exception:
-            cfg = {}
-
+    cfg = _load_runtime_config()
+    changed = False
     if not cfg.get("session_secret"):
         cfg["session_secret"] = secrets.token_hex(32)
+        changed = True
+    if not cfg.get("company_name"):
+        cfg["company_name"] = DEFAULT_COMPANY_NAME
+        changed = True
+    if not cfg.get("branding_version"):
+        cfg["branding_version"] = str(int(time.time()))
+        changed = True
+    if changed:
         try:
-            with open(cfg_file, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, indent=2)
+            _save_runtime_config(cfg)
         except Exception:
             pass
 
-    return cfg["session_secret"]
+    return str(cfg["session_secret"])
 
 
 SESSION_SECRET = ensure_dirs_and_secret()
@@ -86,7 +150,69 @@ def get_db() -> sqlite3.Connection:
     return conn
 
 
+def _safe_dev_folder(device_id: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9._-]", "_", device_id or "unknown")[:96] or "unknown"
+
+
+def _device_folder_abs(device_id: str) -> str:
+    root_abs = os.path.abspath(DEVICES_DATA_DIR)
+    dev_abs = os.path.abspath(os.path.join(root_abs, _safe_dev_folder(device_id)))
+    if not dev_abs.startswith(root_abs + os.sep):
+        raise ValueError("Invalid device path")
+    return dev_abs
+
+
+def _device_stats_path(device_id: str) -> str:
+    return os.path.join(_device_folder_abs(device_id), "stats.json")
+
+
+def _read_device_stats(device_id: str, legacy_json: Optional[str] = None) -> Dict[str, Any]:
+    try:
+        stats_file = _device_stats_path(device_id)
+        if os.path.isfile(stats_file):
+            with open(stats_file, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    return loaded
+    except Exception:
+        pass
+    if legacy_json and legacy_json.strip() not in ("", "{}"):
+        try:
+            loaded = json.loads(legacy_json)
+            if isinstance(loaded, dict):
+                return loaded
+        except Exception:
+            pass
+    return {}
+
+
+def _write_device_stats(device_id: str, stats_obj: Optional[Dict[str, Any]]) -> int:
+    stats_file = _device_stats_path(device_id)
+    dev_dir = os.path.dirname(stats_file)
+    if not isinstance(stats_obj, dict) or len(stats_obj) == 0:
+        try:
+            if os.path.isfile(stats_file):
+                os.remove(stats_file)
+            if os.path.isdir(dev_dir) and not os.listdir(dev_dir):
+                os.rmdir(dev_dir)
+        except Exception:
+            pass
+        return 0
+
+    os.makedirs(dev_dir, exist_ok=True)
+    tmp_file = stats_file + ".tmp"
+    payload = json.dumps(stats_obj, separators=(",", ":"))
+    with open(tmp_file, "w", encoding="utf-8") as f:
+        f.write(payload)
+    os.replace(tmp_file, stats_file)
+    try:
+        return os.path.getsize(stats_file)
+    except Exception:
+        return len(payload.encode("utf-8"))
+
+
 def init_db() -> None:
+    os.makedirs(DEVICES_DATA_DIR, exist_ok=True)
     conn = get_db()
     try:
         conn.execute("PRAGMA journal_mode=WAL;")
@@ -117,7 +243,9 @@ def init_db() -> None:
                 policy_mode TEXT NOT NULL DEFAULT 'inherit',
                 accept_data INTEGER NOT NULL DEFAULT 1,
                 accept_tracking INTEGER NOT NULL DEFAULT 1,
-                accept_screenshots INTEGER NOT NULL DEFAULT 1
+                accept_screenshots INTEGER NOT NULL DEFAULT 1,
+                stats_retention_days INTEGER DEFAULT NULL,
+                screenshot_retention_days INTEGER DEFAULT NULL
             )
             """
         )
@@ -127,9 +255,24 @@ def init_db() -> None:
             ("accept_data", "INTEGER NOT NULL DEFAULT 1"),
             ("accept_tracking", "INTEGER NOT NULL DEFAULT 1"),
             ("accept_screenshots", "INTEGER NOT NULL DEFAULT 1"),
+            ("stats_retention_days", "INTEGER DEFAULT NULL"),
+            ("screenshot_retention_days", "INTEGER DEFAULT NULL"),
         ):
             if col_name not in existing_cols:
                 conn.execute(f"ALTER TABLE devices ADD COLUMN {col_name} {col_def}")
+
+        # Migrate any legacy stats_json blobs out of SQLite into per-device folders on disk
+        legacy_rows = conn.execute(
+            "SELECT device_id, stats_json FROM devices WHERE stats_json IS NOT NULL AND stats_json != '' AND stats_json != '{}'"
+        ).fetchall()
+        for lr in legacy_rows:
+            try:
+                parsed = json.loads(lr["stats_json"])
+                if isinstance(parsed, dict) and parsed:
+                    _write_device_stats(lr["device_id"], parsed)
+                conn.execute("UPDATE devices SET stats_json = '{}' WHERE device_id = ?", (lr["device_id"],))
+            except Exception:
+                pass
 
         conn.execute(
             """
@@ -173,6 +316,10 @@ def init_db() -> None:
         conn.execute(
             "INSERT OR IGNORE INTO settings (key, value) VALUES ('screenshot_retention_days', ?)",
             (str(DEFAULT_SHOT_RETENTION_DAYS),),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('stats_retention_days', ?)",
+            (str(DEFAULT_STATS_RETENTION_DAYS),),
         )
         default_accept_val = "1" if DEFAULT_ACCEPT_DATA else "0"
         conn.execute(
@@ -268,6 +415,9 @@ def get_screenshot_settings(conn: Optional[sqlite3.Connection] = None) -> Dict[s
             "screenshotRetentionDays": _clamp_int(
                 kv.get("screenshot_retention_days"), DEFAULT_SHOT_RETENTION_DAYS, 1, 365
             ),
+            "statsRetentionDays": _clamp_int(
+                kv.get("stats_retention_days"), DEFAULT_STATS_RETENTION_DAYS, 1, 3650
+            ),
             "acceptData": accept_data,
             "acceptTracking": accept_tracking,
             "acceptScreenshots": accept_screenshots,
@@ -275,6 +425,218 @@ def get_screenshot_settings(conn: Optional[sqlite3.Connection] = None) -> Dict[s
     finally:
         if own_conn:
             conn.close()
+
+
+def resolve_device_retention(
+    conn: sqlite3.Connection,
+    device_id: Optional[str],
+    global_cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    if global_cfg is None:
+        global_cfg = get_screenshot_settings(conn)
+    raw_stats: Optional[int] = None
+    raw_shots: Optional[int] = None
+    if device_id:
+        row = conn.execute(
+            "SELECT stats_retention_days, screenshot_retention_days FROM devices WHERE device_id = ?",
+            (device_id,),
+        ).fetchone()
+        if row:
+            if row["stats_retention_days"] is not None and int(row["stats_retention_days"]) > 0:
+                raw_stats = _clamp_int(row["stats_retention_days"], global_cfg["statsRetentionDays"], 1, 3650)
+            if row["screenshot_retention_days"] is not None and int(row["screenshot_retention_days"]) > 0:
+                raw_shots = _clamp_int(row["screenshot_retention_days"], global_cfg["screenshotRetentionDays"], 1, 365)
+    return {
+        "statsRetentionDays": raw_stats if raw_stats is not None else global_cfg["statsRetentionDays"],
+        "screenshotRetentionDays": raw_shots if raw_shots is not None else global_cfg["screenshotRetentionDays"],
+        "rawStatsRetentionDays": raw_stats,
+        "rawScreenshotRetentionDays": raw_shots,
+    }
+
+
+def prune_stats_dict(stats_obj: Dict[str, Any], retention_days: int) -> Tuple[Dict[str, Any], int]:
+    """Remove DailyHistory entries older than retention_days."""
+    if not isinstance(stats_obj, dict):
+        return {}, 0
+    hist = stats_obj.get("DailyHistory")
+    if not isinstance(hist, dict) or not hist:
+        return stats_obj, 0
+    retention_days = _clamp_int(retention_days, DEFAULT_STATS_RETENTION_DAYS, 1, 3650)
+    cutoff_str = (datetime.now(timezone.utc) - timedelta(days=retention_days)).strftime("%Y-%m-%d")
+    stale_keys = [k for k in list(hist.keys()) if isinstance(k, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", k) and k < cutoff_str]
+    for k in stale_keys:
+        hist.pop(k, None)
+    return stats_obj, len(stale_keys)
+
+
+def prune_device_stats(device_id: str, retention_days: int) -> int:
+    stats_obj = _read_device_stats(device_id)
+    if not stats_obj:
+        return 0
+    pruned_obj, removed = prune_stats_dict(stats_obj, retention_days)
+    if removed > 0:
+        _write_device_stats(device_id, pruned_obj)
+    return removed
+
+
+def compute_device_storage(device_id: str) -> Dict[str, int]:
+    safe_dev = _safe_dev_folder(device_id)
+    shot_dir = os.path.abspath(os.path.join(SCREENSHOTS_DIR, safe_dev))
+    shot_root = os.path.abspath(SCREENSHOTS_DIR)
+    shots_bytes = 0
+    thumbs_bytes = 0
+    shots_count = 0
+    if shot_dir.startswith(shot_root + os.sep) and os.path.isdir(shot_dir):
+        for dirpath, _dirnames, filenames in os.walk(shot_dir):
+            in_thumb = os.path.basename(dirpath) == "_thumbs"
+            for fn in filenames:
+                fp = os.path.join(dirpath, fn)
+                try:
+                    sz = os.path.getsize(fp)
+                except Exception:
+                    sz = 0
+                if in_thumb:
+                    thumbs_bytes += sz
+                else:
+                    shots_bytes += sz
+                    shots_count += 1
+
+    stats_bytes = 0
+    try:
+        sf = _device_stats_path(device_id)
+        if os.path.isfile(sf):
+            stats_bytes = os.path.getsize(sf)
+    except Exception:
+        stats_bytes = 0
+
+    return {
+        "screenshotsCount": shots_count,
+        "screenshotsBytes": shots_bytes,
+        "thumbsBytes": thumbs_bytes,
+        "statsBytes": stats_bytes,
+        "totalBytes": shots_bytes + thumbs_bytes + stats_bytes,
+    }
+
+
+def _safe_branding_path(rel_name: Optional[str]) -> Optional[str]:
+    if not rel_name:
+        return None
+    root_abs = os.path.abspath(BRANDING_DIR)
+    target = os.path.abspath(os.path.join(root_abs, os.path.basename(rel_name)))
+    if not target.startswith(root_abs + os.sep):
+        return None
+    return target
+
+
+def get_branding_config() -> Dict[str, Any]:
+    cfg = _load_runtime_config()
+    name = str(cfg.get("company_name") or DEFAULT_COMPANY_NAME).strip() or DEFAULT_COMPANY_NAME
+    ver = str(cfg.get("branding_version") or "1")
+    fav_path = _safe_branding_path(cfg.get("custom_favicon_file"))
+    logo_path = _safe_branding_path(cfg.get("custom_logo_file"))
+    has_fav = bool(fav_path and os.path.isfile(fav_path))
+    has_logo = bool(logo_path and os.path.isfile(logo_path))
+    return {
+        "companyName": name,
+        "brandingVersion": ver,
+        "hasCustomFavicon": has_fav,
+        "hasCustomLogo": has_logo,
+        "faviconUrl": f"/favicon.ico?v={ver}",
+        "logoUrl": f"/adminnn/api/branding/logo?v={ver}",
+    }
+
+
+def _resolve_branding_file(kind: str) -> Tuple[str, str]:
+    cfg = _load_runtime_config()
+    if kind == "favicon":
+        custom = _safe_branding_path(cfg.get("custom_favicon_file"))
+        if custom and os.path.isfile(custom):
+            ext = os.path.splitext(custom)[1].lower()
+            mt = "image/x-icon" if ext == ".ico" else "image/png"
+            return custom, mt
+        return os.path.join(ASSETS_DIR, "favicon.ico"), "image/x-icon"
+    custom = _safe_branding_path(cfg.get("custom_logo_file"))
+    if custom and os.path.isfile(custom):
+        return custom, "image/png"
+    return os.path.join(ASSETS_DIR, "default-logo.png"), "image/png"
+
+
+def _decode_data_url_bytes(raw_val: str, max_bytes: int = MAX_BRANDING_UPLOAD_BYTES) -> bytes:
+    if not raw_val or not isinstance(raw_val, str):
+        raise HTTPException(status_code=400, detail="Missing image payload")
+    b64_part = raw_val.split(",", 1)[1] if "," in raw_val else raw_val
+    try:
+        data = base64.b64decode(b64_part.strip(), validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid Base64 image data")
+    if not data or len(data) > max_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded image exceeds 2 MB limit")
+    return data
+
+
+def _save_custom_logo(raw_bytes: bytes) -> Tuple[str, int, int]:
+    os.makedirs(BRANDING_DIR, exist_ok=True)
+    if Image is not None:
+        try:
+            with Image.open(io.BytesIO(raw_bytes)) as im_raw:
+                im = ImageOps.exif_transpose(im_raw) if ImageOps is not None else im_raw
+                if im.mode not in ("RGBA", "RGB"):
+                    im = im.convert("RGBA")
+                if im.width > LOGO_MAX_WIDTH or im.height > LOGO_MAX_HEIGHT:
+                    resampling = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+                    im.thumbnail((LOGO_MAX_WIDTH, LOGO_MAX_HEIGHT), resampling)
+                w, h = im.size
+                out_buf = io.BytesIO()
+                im.save(out_buf, format="PNG", optimize=True)
+                out_bytes = out_buf.getvalue()
+        except Exception:
+            raise HTTPException(status_code=400, detail="Unsupported or corrupt logo image")
+    else:
+        if not (raw_bytes.startswith(b"\x89PNG") or raw_bytes.startswith(b"\xff\xd8")):
+            raise HTTPException(status_code=400, detail="Unsupported logo format")
+        out_bytes = raw_bytes
+        w, h = LOGO_MAX_WIDTH, LOGO_MAX_HEIGHT
+
+    fname = f"logo_{int(time.time() * 1000)}.png"
+    target = _safe_branding_path(fname)
+    if not target:
+        raise HTTPException(status_code=500, detail="Invalid branding path")
+    with open(target, "wb") as f:
+        f.write(out_bytes)
+    return fname, w, h
+
+
+def _save_custom_favicon(raw_bytes: bytes) -> str:
+    os.makedirs(BRANDING_DIR, exist_ok=True)
+    is_ico = len(raw_bytes) >= 4 and raw_bytes[:4] in (b"\x00\x00\x01\x00", b"\x00\x00\x02\x00")
+    if is_ico:
+        fname = f"favicon_{int(time.time() * 1000)}.ico"
+        out_bytes = raw_bytes
+    elif Image is not None:
+        try:
+            with Image.open(io.BytesIO(raw_bytes)) as im_raw:
+                im = im_raw.convert("RGBA")
+                if im.width > 128 or im.height > 128:
+                    resampling = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+                    im.thumbnail((128, 128), resampling)
+                out_buf = io.BytesIO()
+                im.save(out_buf, format="PNG", optimize=True)
+                out_bytes = out_buf.getvalue()
+                fname = f"favicon_{int(time.time() * 1000)}.png"
+        except Exception:
+            raise HTTPException(status_code=400, detail="Unsupported or corrupt favicon file")
+    elif raw_bytes.startswith(b"\x89PNG"):
+        fname = f"favicon_{int(time.time() * 1000)}.png"
+        out_bytes = raw_bytes
+    else:
+        raise HTTPException(status_code=400, detail="Please upload a valid .ico or .png favicon")
+
+    target = _safe_branding_path(fname)
+    if not target:
+        raise HTTPException(status_code=500, detail="Invalid branding path")
+    with open(target, "wb") as f:
+        f.write(out_bytes)
+    return fname
 
 
 def resolve_device_policy(
@@ -461,22 +823,76 @@ def prune_expired_screenshots(
     if own_conn:
         conn = get_db()
     try:
-        if retention_days is None:
-            retention_days = get_screenshot_settings(conn)["screenshotRetentionDays"]
-        retention_days = _clamp_int(retention_days, DEFAULT_SHOT_RETENTION_DAYS, 1, 365)
-        cutoff_epoch = int(time.time()) - (retention_days * 86400)
-        rows = conn.execute(
-            "SELECT id, file_path, thumb_path FROM screenshots WHERE captured_epoch < ?",
-            (cutoff_epoch,),
-        ).fetchall()
+        global_days = _clamp_int(
+            retention_days if retention_days is not None else get_screenshot_settings(conn)["screenshotRetentionDays"],
+            DEFAULT_SHOT_RETENTION_DAYS,
+            1,
+            365,
+        )
+        now_epoch = int(time.time())
+        global_cutoff = now_epoch - (global_days * 86400)
+
+        custom_cutoffs: Dict[str, int] = {}
+        min_cutoff = global_cutoff
+        for dr in conn.execute(
+            "SELECT device_id, screenshot_retention_days FROM devices WHERE screenshot_retention_days IS NOT NULL AND screenshot_retention_days > 0"
+        ).fetchall():
+            d_days = _clamp_int(dr["screenshot_retention_days"], global_days, 1, 365)
+            d_cut = now_epoch - (d_days * 86400)
+            custom_cutoffs[dr["device_id"]] = d_cut
+            if d_cut < min_cutoff:
+                min_cutoff = d_cut
+
+        if not custom_cutoffs:
+            rows = conn.execute(
+                "SELECT id, file_path, thumb_path FROM screenshots WHERE captured_epoch < ?",
+                (global_cutoff,),
+            ).fetchall()
+        else:
+            candidates = conn.execute(
+                "SELECT id, device_id, captured_epoch, file_path, thumb_path FROM screenshots WHERE captured_epoch < ?",
+                (max(global_cutoff, max(custom_cutoffs.values())),),
+            ).fetchall()
+            rows = [
+                r for r in candidates
+                if int(r["captured_epoch"]) < custom_cutoffs.get(r["device_id"], global_cutoff)
+            ]
+
         for r in rows:
             _delete_screenshot_row_files(r["file_path"], r["thumb_path"])
         if rows:
-            conn.execute("DELETE FROM screenshots WHERE captured_epoch < ?", (cutoff_epoch,))
+            if not custom_cutoffs:
+                conn.execute("DELETE FROM screenshots WHERE captured_epoch < ?", (global_cutoff,))
+            else:
+                del_ids = [(r["id"],) for r in rows]
+                conn.executemany("DELETE FROM screenshots WHERE id = ?", del_ids)
             conn.commit()
         if sweep_orphans or rows:
-            _sweep_orphaned_screenshot_files(conn, cutoff_epoch)
+            _sweep_orphaned_screenshot_files(conn, min_cutoff)
         return len(rows)
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def prune_all_devices_retention(conn: Optional[sqlite3.Connection] = None) -> Tuple[int, int]:
+    """Prune both expired screenshots/thumbnails and expired DailyHistory stats across all devices."""
+    own_conn = conn is None
+    if own_conn:
+        conn = get_db()
+    try:
+        shots_pruned = prune_expired_screenshots(conn, None, sweep_orphans=True)
+        cfg = get_screenshot_settings(conn)
+        default_stats_days = cfg["statsRetentionDays"]
+        stats_days_pruned = 0
+        for row in conn.execute("SELECT device_id, stats_retention_days FROM devices").fetchall():
+            d_days = (
+                _clamp_int(row["stats_retention_days"], default_stats_days, 1, 3650)
+                if (row["stats_retention_days"] is not None and int(row["stats_retention_days"]) > 0)
+                else default_stats_days
+            )
+            stats_days_pruned += prune_device_stats(row["device_id"], d_days)
+        return shots_pruned, stats_days_pruned
     finally:
         if own_conn:
             conn.close()
@@ -486,7 +902,7 @@ async def _retention_loop() -> None:
     while True:
         try:
             await asyncio.sleep(900)
-            prune_expired_screenshots()
+            prune_all_devices_retention()
         except asyncio.CancelledError:
             break
         except Exception:
@@ -499,7 +915,11 @@ async def on_startup() -> None:
     ensure_dirs_and_secret()
     init_db()
     try:
-        prune_expired_screenshots()
+        prune_all_devices_retention()
+    except Exception:
+        pass
+    try:
+        _retention_task = asyncio.create_task(_retention_loop())
     except Exception:
         pass
     try:
@@ -552,7 +972,7 @@ def verify_basic_auth(request: Request) -> bool:
     try:
         raw = base64.b64decode(auth[6:].strip()).decode("utf-8")
         user, pwd = raw.split(":", 1)
-        return hmac.compare_digest(user, ADMIN_USERNAME) and hmac.compare_digest(pwd, ADMIN_PASSWORD)
+        return verify_admin_credentials(user, pwd)
     except Exception:
         return False
 
@@ -711,52 +1131,52 @@ async def sync_data(request: Request):
                 "config": build_client_config_payload(cfg, policy),
             }
 
-        stats_str = json.dumps(stats, separators=(",", ":"))
+        ret = resolve_device_retention(conn, device_id, cfg)
+        stats_clean, _ = prune_stats_dict(stats if isinstance(stats, dict) else {}, ret["statsRetentionDays"])
+        _write_device_stats(device_id, stats_clean)
+
+        conn.execute(
+            "INSERT OR IGNORE INTO devices (device_id, client_ip, last_synced_at) VALUES (?, ?, ?)",
+            (device_id, client_ip, now_utc),
+        )
         conn.execute(
             """
-            INSERT INTO devices (
-                device_id, install_username, first_name, last_name,
-                windows_username, machine_name, windows_version, architecture,
-                cpu_name, total_ram, gpu_name, app_version, install_date_utc,
-                active_program, cpu_percent, ram_percent, upload_speed_bps, download_speed_bps,
-                client_ip, last_synced_at, stats_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(device_id) DO UPDATE SET
-                install_username = CASE WHEN excluded.install_username != '' THEN excluded.install_username ELSE devices.install_username END,
-                first_name = CASE WHEN excluded.first_name != '' THEN excluded.first_name ELSE devices.first_name END,
-                last_name = CASE WHEN excluded.last_name != '' THEN excluded.last_name ELSE devices.last_name END,
-                windows_username = CASE WHEN excluded.windows_username != '' THEN excluded.windows_username ELSE devices.windows_username END,
-                machine_name = CASE WHEN excluded.machine_name != '' THEN excluded.machine_name ELSE devices.machine_name END,
-                windows_version = excluded.windows_version,
-                architecture = excluded.architecture,
-                cpu_name = excluded.cpu_name,
-                total_ram = excluded.total_ram,
-                gpu_name = excluded.gpu_name,
-                app_version = excluded.app_version,
-                install_date_utc = CASE WHEN excluded.install_date_utc != '' THEN excluded.install_date_utc ELSE devices.install_date_utc END,
-                active_program = excluded.active_program,
-                cpu_percent = excluded.cpu_percent,
-                ram_percent = excluded.ram_percent,
-                upload_speed_bps = excluded.upload_speed_bps,
-                download_speed_bps = excluded.download_speed_bps,
-                client_ip = excluded.client_ip,
-                last_synced_at = excluded.last_synced_at,
-                stats_json = excluded.stats_json
+            UPDATE devices SET
+                install_username = CASE WHEN ? != '' THEN ? ELSE install_username END,
+                first_name = CASE WHEN ? != '' THEN ? ELSE first_name END,
+                last_name = CASE WHEN ? != '' THEN ? ELSE last_name END,
+                windows_username = CASE WHEN ? != '' THEN ? ELSE windows_username END,
+                machine_name = CASE WHEN ? != '' THEN ? ELSE machine_name END,
+                windows_version = ?,
+                architecture = ?,
+                cpu_name = ?,
+                total_ram = ?,
+                gpu_name = ?,
+                app_version = ?,
+                install_date_utc = CASE WHEN ? != '' THEN ? ELSE install_date_utc END,
+                active_program = ?,
+                cpu_percent = ?,
+                ram_percent = ?,
+                upload_speed_bps = ?,
+                download_speed_bps = ?,
+                client_ip = ?,
+                last_synced_at = ?,
+                stats_json = '{}'
+            WHERE device_id = ?
             """,
             (
-                device_id,
-                install_username,
-                first_name,
-                last_name,
-                windows_username,
-                machine_name,
+                install_username, install_username,
+                first_name, first_name,
+                last_name, last_name,
+                windows_username, windows_username,
+                machine_name, machine_name,
                 windows_version,
                 architecture,
                 cpu_name,
                 total_ram,
                 gpu_name,
                 app_version,
-                install_date_utc,
+                install_date_utc, install_date_utc,
                 active_program,
                 cpu_percent,
                 ram_percent,
@@ -764,7 +1184,7 @@ async def sync_data(request: Request):
                 download_speed_bps,
                 client_ip,
                 now_utc,
-                stats_str,
+                device_id,
             ),
         )
         conn.commit()
@@ -909,7 +1329,8 @@ async def upload_screenshots_zip(request: Request):
     try:
         cfg = get_screenshot_settings(conn)
         policy = resolve_device_policy(conn, device_id, cfg)
-        retention_days = cfg["screenshotRetentionDays"]
+        ret = resolve_device_retention(conn, device_id, cfg)
+        retention_days = ret["screenshotRetentionDays"]
         cutoff_epoch = int(time.time()) - (retention_days * 86400)
         safe_dev = re.sub(r"[^a-zA-Z0-9._-]", "_", device_id)[:96] or "unknown"
         root_abs = os.path.abspath(SCREENSHOTS_DIR)
@@ -980,8 +1401,13 @@ async def upload_screenshots_zip(request: Request):
                 )
                 saved_count += 1
 
+        if saved_count > 0:
+            conn.execute(
+                "INSERT OR IGNORE INTO devices (device_id, client_ip, last_synced_at) VALUES (?, ?, ?)",
+                (device_id, extract_client_ip(request), now_iso),
+            )
         conn.commit()
-        pruned_count = prune_expired_screenshots(conn, retention_days)
+        pruned_count = prune_expired_screenshots(conn)
     finally:
         conn.close()
 
@@ -996,20 +1422,70 @@ async def upload_screenshots_zip(request: Request):
 # ===================== ADMIN PANEL (/adminnn) =====================
 
 
+def _render_branded_html(template: str, error_block: str = "") -> str:
+    b = get_branding_config()
+    safe_name = html_lib.escape(b["companyName"], quote=True)
+    safe_fav = html_lib.escape(b["faviconUrl"], quote=True)
+    safe_logo = html_lib.escape(b["logoUrl"], quote=True)
+    return (
+        template.replace("__COMPANY_NAME__", safe_name)
+        .replace("__FAVICON_URL__", safe_fav)
+        .replace("__LOGO_URL__", safe_logo)
+        .replace("{ERROR_BLOCK}", error_block)
+    )
+
+
+def _clear_device_storage(
+    conn: sqlite3.Connection,
+    device_id: str,
+    clear_stats: bool,
+    clear_screenshots: bool,
+) -> int:
+    before = compute_device_storage(device_id)
+    freed = 0
+    if clear_stats:
+        freed += before["statsBytes"]
+        dev_dir = _device_folder_abs(device_id)
+        try:
+            if os.path.isdir(dev_dir):
+                shutil.rmtree(dev_dir, ignore_errors=True)
+        except Exception:
+            pass
+        conn.execute("UPDATE devices SET stats_json = '{}' WHERE device_id = ?", (device_id,))
+
+    if clear_screenshots:
+        freed += before["screenshotsBytes"] + before["thumbsBytes"]
+        rows = conn.execute("SELECT file_path, thumb_path FROM screenshots WHERE device_id = ?", (device_id,)).fetchall()
+        for r in rows:
+            _delete_screenshot_row_files(r["file_path"], r["thumb_path"])
+        safe_shot_dir = os.path.abspath(os.path.join(SCREENSHOTS_DIR, _safe_dev_folder(device_id)))
+        shot_root = os.path.abspath(SCREENSHOTS_DIR)
+        if safe_shot_dir.startswith(shot_root + os.sep) and os.path.isdir(safe_shot_dir):
+            try:
+                shutil.rmtree(safe_shot_dir, ignore_errors=True)
+            except Exception:
+                pass
+        conn.execute("DELETE FROM screenshots WHERE device_id = ?", (device_id,))
+    return freed
+
+
 LOGIN_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>System Recorder Admin Login</title>
+<title>__COMPANY_NAME__ — Admin Login</title>
+<link id="siteFavicon" rel="icon" href="__FAVICON_URL__">
 <style>
   * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
   body { margin: 0; background: #141518; color: #f0f0f0; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
-  .card { width: 380px; background: #1c1e23; border: 1px solid #2a2d36; border-radius: 12px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.6); }
-  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .card { width: 390px; background: #1c1e23; border: 1px solid #2a2d36; border-radius: 12px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.6); }
+  .logo-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
+  .logo-img { max-width: 256px; max-height: 64px; object-fit: contain; display: block; }
+  .brand { display: flex; align-items: center; gap: 10px; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: #35caa4; }
   h1 { font-size: 16px; margin: 0; letter-spacing: 0.6px; }
-  p { color: #9da3ae; font-size: 12.5px; margin: 0 0 20px 0; }
+  p { color: #9da3ae; font-size: 12.5px; margin: 0 0 18px 0; }
   label { display: block; font-size: 12px; color: #9da3ae; margin-bottom: 6px; font-weight: 600; }
   input { width: 100%; background: #141518; border: 1px solid #2e3238; border-radius: 6px; padding: 10px 12px; color: #fff; font-size: 13px; margin-bottom: 14px; outline: none; }
   input:focus { border-color: #35caa4; }
@@ -1020,8 +1496,11 @@ LOGIN_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
   <div class="card">
-    <div class="brand"><div class="dot"></div><h1>SYSTEM RECORDER ADMIN</h1></div>
-    <p>Sign in with your configured Docker environment credentials.</p>
+    <div class="logo-wrap">
+      <img class="logo-img" src="__LOGO_URL__" alt="__COMPANY_NAME__">
+      <div class="brand"><div class="dot"></div><h1>__COMPANY_NAME__ · ADMIN LOGIN</h1></div>
+    </div>
+    <p>Sign in with your administrator credentials.</p>
     {ERROR_BLOCK}
     <form method="POST" action="/adminnn/login">
       <label>Username</label>
@@ -1036,15 +1515,130 @@ LOGIN_HTML = r"""<!DOCTYPE html>
 """
 
 
+@app.get("/favicon.ico")
+@app.get("/adminnn/api/branding/favicon")
+def get_site_favicon():
+    path, media_type = _resolve_branding_file("favicon")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Favicon not found")
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/adminnn/api/branding/logo")
+def get_site_logo():
+    path, media_type = _resolve_branding_file("logo")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Logo not found")
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/adminnn/api/settings/branding")
+def admin_get_branding(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    return get_branding_config()
+
+
+@app.post("/adminnn/api/settings/branding")
+async def admin_save_branding(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid branding payload")
+
+    cfg = _load_runtime_config()
+    if "companyName" in body:
+        cname = str(body.get("companyName") or "").strip()[:80]
+        cfg["company_name"] = cname if cname else DEFAULT_COMPANY_NAME
+
+    if body.get("resetLogo"):
+        old_logo = _safe_branding_path(cfg.pop("custom_logo_file", None))
+        if old_logo and os.path.isfile(old_logo):
+            try:
+                os.remove(old_logo)
+            except Exception:
+                pass
+    elif body.get("logoDataUrl"):
+        raw_logo = _decode_data_url_bytes(str(body.get("logoDataUrl")))
+        new_logo, w, h = _save_custom_logo(raw_logo)
+        old_logo = _safe_branding_path(cfg.get("custom_logo_file"))
+        cfg["custom_logo_file"] = new_logo
+        if old_logo and old_logo != _safe_branding_path(new_logo) and os.path.isfile(old_logo):
+            try:
+                os.remove(old_logo)
+            except Exception:
+                pass
+
+    if body.get("resetFavicon"):
+        old_fav = _safe_branding_path(cfg.pop("custom_favicon_file", None))
+        if old_fav and os.path.isfile(old_fav):
+            try:
+                os.remove(old_fav)
+            except Exception:
+                pass
+    elif body.get("faviconDataUrl"):
+        raw_fav = _decode_data_url_bytes(str(body.get("faviconDataUrl")))
+        new_fav = _save_custom_favicon(raw_fav)
+        old_fav = _safe_branding_path(cfg.get("custom_favicon_file"))
+        cfg["custom_favicon_file"] = new_fav
+        if old_fav and old_fav != _safe_branding_path(new_fav) and os.path.isfile(old_fav):
+            try:
+                os.remove(old_fav)
+            except Exception:
+                pass
+
+    cfg["branding_version"] = str(int(time.time() * 1000))
+    _save_runtime_config(cfg)
+    out = get_branding_config()
+    out["status"] = "ok"
+    return out
+
+
+@app.post("/adminnn/api/settings/password")
+async def admin_change_password(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid payload")
+
+    cur_pw = str(body.get("currentPassword") or "")
+    new_pw = str(body.get("newPassword") or "")
+    confirm_pw = str(body.get("confirmPassword") or "")
+
+    if not verify_admin_credentials(ADMIN_USERNAME, cur_pw):
+        raise HTTPException(status_code=403, detail="Current password is incorrect")
+    if len(new_pw) < 4:
+        raise HTTPException(status_code=400, detail="New password must be at least 4 characters")
+    if new_pw != confirm_pw:
+        raise HTTPException(status_code=400, detail="New password and confirmation do not match")
+
+    salt_hex, hash_hex = _hash_admin_password(new_pw)
+    cfg = _load_runtime_config()
+    cfg["admin_password_salt"] = salt_hex
+    cfg["admin_password_hash"] = hash_hex
+    _save_runtime_config(cfg)
+    return {"status": "ok"}
+
+
 @app.get("/adminnn", response_class=HTMLResponse)
 @app.get("/adminnn/", response_class=HTMLResponse)
 @app.get("/adminnn/devices", response_class=HTMLResponse)
 @app.get("/adminnn/devices/", response_class=HTMLResponse)
+@app.get("/adminnn/settings", response_class=HTMLResponse)
+@app.get("/adminnn/settings/", response_class=HTMLResponse)
 def admin_panel(request: Request, error: Optional[str] = None):
     if not is_authenticated(request):
         err_html = '<div class="err">Invalid username or password.</div>' if error else ""
-        return HTMLResponse(LOGIN_HTML.replace("{ERROR_BLOCK}", err_html))
-    return HTMLResponse(ADMIN_DASHBOARD_HTML)
+        return HTMLResponse(_render_branded_html(LOGIN_HTML, err_html))
+    return HTMLResponse(_render_branded_html(ADMIN_DASHBOARD_HTML))
 
 
 @app.post("/adminnn/login")
@@ -1053,9 +1647,7 @@ async def admin_login(request: Request):
     parsed = parse_qs(raw_body)
     username = (parsed.get("username") or [""])[0]
     password = (parsed.get("password") or [""])[0]
-    ok_user = hmac.compare_digest(username.strip(), ADMIN_USERNAME)
-    ok_pass = hmac.compare_digest(password, ADMIN_PASSWORD)
-    if not (ok_user and ok_pass):
+    if not verify_admin_credentials(username, password):
         return RedirectResponse(url="/adminnn?error=1", status_code=303)
 
     resp = RedirectResponse(url="/adminnn", status_code=303)
@@ -1092,15 +1684,25 @@ def admin_list_devices(request: Request):
                    d.active_program, d.cpu_percent, d.ram_percent, d.upload_speed_bps, d.download_speed_bps,
                    d.client_ip, d.last_synced_at,
                    d.policy_mode, d.accept_data, d.accept_tracking, d.accept_screenshots,
+                   d.stats_retention_days, d.screenshot_retention_days,
                    (SELECT COUNT(*) FROM screenshots s WHERE s.device_id = d.device_id) AS screenshot_count
             FROM devices d
             ORDER BY d.last_synced_at DESC
             """
         ).fetchall()
         out = []
+        tot_shots_b = 0
+        tot_thumbs_b = 0
+        tot_stats_b = 0
         for r in rows:
             item = dict(r)
             pol = resolve_device_policy(conn, item["device_id"], cfg)
+            ret = resolve_device_retention(conn, item["device_id"], cfg)
+            storage = compute_device_storage(item["device_id"])
+            tot_shots_b += storage["screenshotsBytes"]
+            tot_thumbs_b += storage["thumbsBytes"]
+            tot_stats_b += storage["statsBytes"]
+
             item["policy_mode"] = pol["policyMode"]
             item["accept_data"] = bool(pol["rawAcceptData"])
             item["accept_tracking"] = bool(pol["rawAcceptTracking"])
@@ -1108,12 +1710,30 @@ def admin_list_devices(request: Request):
             item["effective_accept_data"] = bool(pol["acceptData"])
             item["effective_accept_tracking"] = bool(pol["acceptTracking"])
             item["effective_accept_screenshots"] = bool(pol["acceptScreenshots"])
+            item["stats_retention_days"] = ret["rawStatsRetentionDays"]
+            item["screenshot_retention_days"] = ret["rawScreenshotRetentionDays"]
+            item["effective_stats_retention_days"] = ret["statsRetentionDays"]
+            item["effective_screenshot_retention_days"] = ret["screenshotRetentionDays"]
+            item["storage"] = storage
             out.append(item)
-        return {"devices": out, "globalPolicy": {
-            "acceptData": cfg["acceptData"],
-            "acceptTracking": cfg["acceptTracking"],
-            "acceptScreenshots": cfg["acceptScreenshots"],
-        }}
+        return {
+            "devices": out,
+            "globalPolicy": {
+                "acceptData": cfg["acceptData"],
+                "acceptTracking": cfg["acceptTracking"],
+                "acceptScreenshots": cfg["acceptScreenshots"],
+            },
+            "retentionDefaults": {
+                "statsRetentionDays": cfg["statsRetentionDays"],
+                "screenshotRetentionDays": cfg["screenshotRetentionDays"],
+            },
+            "storageTotals": {
+                "screenshotsBytes": tot_shots_b,
+                "thumbsBytes": tot_thumbs_b,
+                "statsBytes": tot_stats_b,
+                "totalBytes": tot_shots_b + tot_thumbs_b + tot_stats_b,
+            },
+        }
     finally:
         conn.close()
 
@@ -1157,6 +1777,123 @@ async def admin_set_device_policy(device_id: str, request: Request):
         conn.close()
 
 
+@app.post("/adminnn/api/device/{device_id}/retention")
+async def admin_set_device_retention(device_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid payload")
+
+    raw_stats_val = body.get("statsRetentionDays")
+    raw_shots_val = body.get("screenshotRetentionDays")
+    stats_days: Optional[int] = None
+    shots_days: Optional[int] = None
+    if raw_stats_val not in (None, "", 0, "0"):
+        stats_days = _clamp_int(raw_stats_val, DEFAULT_STATS_RETENTION_DAYS, 1, 3650)
+    if raw_shots_val not in (None, "", 0, "0"):
+        shots_days = _clamp_int(raw_shots_val, DEFAULT_SHOT_RETENTION_DAYS, 1, 365)
+
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            """
+            UPDATE devices
+            SET stats_retention_days = ?, screenshot_retention_days = ?
+            WHERE device_id = ?
+            """,
+            (stats_days, shots_days, device_id),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Device not found")
+        conn.commit()
+        cfg = get_screenshot_settings(conn)
+        ret = resolve_device_retention(conn, device_id, cfg)
+        shots_pruned = prune_expired_screenshots(conn)
+        stats_pruned = prune_device_stats(device_id, ret["statsRetentionDays"])
+        return {
+            "status": "ok",
+            "deviceId": device_id,
+            "retention": ret,
+            "prunedScreenshots": shots_pruned,
+            "prunedStatsDays": stats_pruned,
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/adminnn/api/device/{device_id}/clear")
+async def admin_clear_device_data(device_id: str, request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    target = str((body or {}).get("target") or "").strip().lower()
+    if target not in ("stats", "screenshots", "all"):
+        raise HTTPException(status_code=400, detail="target must be 'stats', 'screenshots', or 'all'")
+
+    conn = get_db()
+    try:
+        freed = _clear_device_storage(
+            conn,
+            device_id,
+            clear_stats=target in ("stats", "all"),
+            clear_screenshots=target in ("screenshots", "all"),
+        )
+        conn.commit()
+        return {"status": "ok", "deviceId": device_id, "target": target, "freedBytes": freed}
+    finally:
+        conn.close()
+
+
+@app.post("/adminnn/api/devices/clear")
+async def admin_clear_all_devices_data(request: Request):
+    if not is_authenticated(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    target = str((body or {}).get("target") or "").strip().lower()
+    if target not in ("stats", "screenshots", "all"):
+        raise HTTPException(status_code=400, detail="target must be 'stats', 'screenshots', or 'all'")
+
+    clear_stats = target in ("stats", "all")
+    clear_shots = target in ("screenshots", "all")
+    conn = get_db()
+    try:
+        dev_ids = {r["device_id"] for r in conn.execute("SELECT device_id FROM devices").fetchall()}
+        dev_ids.update(r["device_id"] for r in conn.execute("SELECT DISTINCT device_id FROM screenshots").fetchall())
+        total_freed = 0
+        for did in dev_ids:
+            total_freed += _clear_device_storage(conn, did, clear_stats=clear_stats, clear_screenshots=clear_shots)
+        if clear_stats and os.path.isdir(DEVICES_DATA_DIR):
+            for entry in os.listdir(DEVICES_DATA_DIR):
+                p = os.path.join(DEVICES_DATA_DIR, entry)
+                try:
+                    if os.path.isdir(p):
+                        shutil.rmtree(p, ignore_errors=True)
+                except Exception:
+                    pass
+        if clear_shots and os.path.isdir(SCREENSHOTS_DIR):
+            for entry in os.listdir(SCREENSHOTS_DIR):
+                p = os.path.join(SCREENSHOTS_DIR, entry)
+                try:
+                    if os.path.isdir(p):
+                        shutil.rmtree(p, ignore_errors=True)
+                except Exception:
+                    pass
+        conn.commit()
+        return {"status": "ok", "target": target, "freedBytes": total_freed}
+    finally:
+        conn.close()
+
+
 @app.post("/adminnn/api/devices/reset-policy")
 def admin_reset_all_device_policies(request: Request):
     if not is_authenticated(request):
@@ -1181,10 +1918,9 @@ def admin_get_device(device_id: str, request: Request):
         if not row:
             raise HTTPException(status_code=404, detail="Device not found")
         data = dict(row)
-        try:
-            data["stats"] = json.loads(data.pop("stats_json", "{}"))
-        except Exception:
-            data["stats"] = {}
+        legacy_json = data.pop("stats_json", "{}")
+        data["stats"] = _read_device_stats(device_id, legacy_json)
+        data["storage"] = compute_device_storage(device_id)
         return data
     finally:
         conn.close()
@@ -1197,10 +1933,7 @@ def admin_delete_device(device_id: str, request: Request):
 
     conn = get_db()
     try:
-        rows = conn.execute("SELECT file_path, thumb_path FROM screenshots WHERE device_id = ?", (device_id,)).fetchall()
-        for r in rows:
-            _delete_screenshot_row_files(r["file_path"], r["thumb_path"])
-        conn.execute("DELETE FROM screenshots WHERE device_id = ?", (device_id,))
+        _clear_device_storage(conn, device_id, clear_stats=True, clear_screenshots=True)
         conn.execute("DELETE FROM devices WHERE device_id = ?", (device_id,))
         conn.commit()
         return {"deleted": True}
@@ -1232,6 +1965,7 @@ async def admin_save_settings(request: Request):
         interval_mins = _clamp_int(body.get("screenshotIntervalMinutes", cur_cfg["screenshotIntervalMinutes"]), DEFAULT_SHOT_INTERVAL_MINS, 1, 1440)
         quality_pct = _clamp_int(body.get("screenshotQuality", cur_cfg["screenshotQuality"]), DEFAULT_SHOT_QUALITY, 5, 100)
         retention_days = _clamp_int(body.get("screenshotRetentionDays", cur_cfg["screenshotRetentionDays"]), DEFAULT_SHOT_RETENTION_DAYS, 1, 365)
+        stats_retention_days = _clamp_int(body.get("statsRetentionDays", cur_cfg["statsRetentionDays"]), DEFAULT_STATS_RETENTION_DAYS, 1, 3650)
         accept_data = _parse_bool(body.get("acceptData", cur_cfg["acceptData"]), cur_cfg["acceptData"])
         accept_tracking = _parse_bool(body.get("acceptTracking", cur_cfg["acceptTracking"]), cur_cfg["acceptTracking"])
         accept_screenshots = _parse_bool(body.get("acceptScreenshots", cur_cfg["acceptScreenshots"]), cur_cfg["acceptScreenshots"])
@@ -1249,6 +1983,10 @@ async def admin_save_settings(request: Request):
             (str(retention_days),),
         )
         conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('stats_retention_days', ?)",
+            (str(stats_retention_days),),
+        )
+        conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('accept_data', ?)",
             ("1" if accept_data else "0",),
         )
@@ -1261,7 +1999,7 @@ async def admin_save_settings(request: Request):
             ("1" if accept_screenshots else "0",),
         )
         conn.commit()
-        pruned = prune_expired_screenshots(conn, retention_days)
+        pruned_shots, pruned_stats_days = prune_all_devices_retention(conn)
     finally:
         conn.close()
 
@@ -1270,10 +2008,12 @@ async def admin_save_settings(request: Request):
         "screenshotIntervalMinutes": interval_mins,
         "screenshotQuality": quality_pct,
         "screenshotRetentionDays": retention_days,
+        "statsRetentionDays": stats_retention_days,
         "acceptData": accept_data,
         "acceptTracking": accept_tracking,
         "acceptScreenshots": accept_screenshots,
-        "pruned": pruned,
+        "pruned": pruned_shots,
+        "prunedStatsDays": pruned_stats_days,
     }
 
 
@@ -1375,7 +2115,8 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>System Recorder — Admin Dashboard</title>
+<title>__COMPANY_NAME__ — Admin Dashboard</title>
+<link id="siteFavicon" rel="icon" href="__FAVICON_URL__">
 <style>
   :root {
     --bg: #141518; --card: #1c1e23; --card-hover: #24272f; --border: #2a2d36; --track: #24262c;
@@ -1385,11 +2126,16 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
   body { margin: 0; background: var(--bg); color: var(--text); }
+  .company-topbar { background: #101215; border-bottom: 1px solid var(--border); padding: 10px 20px; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+  .company-brand { display: flex; align-items: center; gap: 12px; cursor: pointer; min-width: 0; }
+  .company-logo { max-width: 256px; max-height: 64px; object-fit: contain; display: block; }
+  .company-title { font-size: 18px; font-weight: 800; color: #fff; letter-spacing: 0.4px; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .topbar { background: var(--card); border-bottom: 1px solid var(--border); padding: 10px 20px; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
   .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; letter-spacing: 0.5px; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--teal); }
   .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  select, input[type=text] { background: #141518; color: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 12.5px; }
+  select, input[type=text], input[type=password], input[type=number] { background: #141518; color: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 12.5px; }
+  input[type=file] { background: #141518; color: var(--muted); border: 1px dashed var(--border); border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 100%; }
   .btn { background: #262932; color: #e5e7eb; border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; font-size: 12px; cursor: pointer; text-decoration: none; font-weight: 600; }
   .btn:hover { background: #313540; }
   .btn-danger { color: #f87171; border-color: rgba(248,113,113,0.3); }
@@ -1526,9 +2272,26 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
   .badge-off { background: rgba(248,113,113,0.14); color: #f87171; border: 1px solid rgba(248,113,113,0.35); }
   .mini-sub { display: flex; flex-direction: column; gap: 6px; padding-left: 10px; border-left: 2px solid #2e3340; }
   .mini-sub.disabled { opacity: 0.45; }
+  .settings-page { padding: 20px; max-width: 1120px; margin: 0 auto; display: none; }
+  .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+  .form-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+  .form-field label { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+  .ret-mini { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .ret-mini input[type=number] { width: 70px; padding: 4px 6px; font-size: 11.5px; }
+  .storage-stat { font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
+
+<div class="company-topbar">
+  <div class="company-brand" onclick="switchPage('dashboard')" title="Back to Dashboard">
+    <img id="topBrandLogo" class="company-logo" src="__LOGO_URL__" alt="__COMPANY_NAME__">
+    <h1 id="topBrandName" class="company-title">__COMPANY_NAME__</h1>
+  </div>
+  <div style="display:flex;align-items:center;gap:10px;">
+    <button id="navSettingsBtn" class="nav-pill" onclick="switchPage('settings')">⚙️ Settings</button>
+  </div>
+</div>
 
 <div class="topbar">
   <div class="brand">
@@ -1547,8 +2310,102 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
   </div>
 </div>
 
+<!-- DEDICATED ADMIN SETTINGS PAGE (/adminnn/settings) -->
+<div class="settings-page" id="page-settings">
+  <div class="settings-grid">
+    <div class="card">
+      <div class="card-title" style="color:var(--teal);font-size:12px;">SITE BRANDING (HEADER, LOGO &amp; FAVICON)</div>
+      <div class="form-field">
+        <label>Company Name (Header)</label>
+        <input type="text" id="setCompanyName" maxlength="80" placeholder="nolymbs">
+      </div>
+      <div class="form-field">
+        <label>Company Logo (Max 256×64 px)</label>
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px;flex-wrap:wrap;">
+          <img id="setLogoPreview" src="__LOGO_URL__" alt="Logo preview" style="max-width:256px;max-height:64px;object-fit:contain;background:#141518;border:1px solid var(--border);border-radius:6px;padding:4px;">
+          <button class="btn" type="button" onclick="resetBrandingAsset('logo')">↺ Reset Default Logo</button>
+        </div>
+        <input type="file" id="setLogoFile" accept="image/png,image/jpeg,image/webp,image/gif" onchange="previewUploadFile('setLogoFile','setLogoPreview')">
+      </div>
+      <div class="form-field">
+        <label>Site Favicon (.ico or .png)</label>
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px;flex-wrap:wrap;">
+          <img id="setFaviconPreview" src="__FAVICON_URL__" alt="Favicon preview" style="width:32px;height:32px;object-fit:contain;background:#141518;border:1px solid var(--border);border-radius:6px;padding:3px;">
+          <button class="btn" type="button" onclick="resetBrandingAsset('favicon')">↺ Reset Default Favicon</button>
+        </div>
+        <input type="file" id="setFaviconFile" accept=".ico,image/x-icon,image/vnd.microsoft.icon,image/png,image/jpeg,image/webp" onchange="previewUploadFile('setFaviconFile','setFaviconPreview')">
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <button class="btn btn-primary" type="button" onclick="saveBrandingSettings()">Save Branding</button>
+        <span id="brandingSaveStatus" style="font-size:12px;color:var(--muted);"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title" style="color:var(--blue);font-size:12px;">ADMIN PASSWORD</div>
+      <p style="color:var(--muted);font-size:12px;margin:0 0 14px 0;">Update your Admin Panel sign-in password. Saved persistently in server config across container restarts.</p>
+      <div class="form-field">
+        <label>Current Password</label>
+        <input type="password" id="setCurPw" autocomplete="current-password">
+      </div>
+      <div class="form-field">
+        <label>New Password</label>
+        <input type="password" id="setNewPw" autocomplete="new-password">
+      </div>
+      <div class="form-field">
+        <label>Confirm New Password</label>
+        <input type="password" id="setConfirmPw" autocomplete="new-password">
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <button class="btn btn-primary" type="button" onclick="changeAdminPassword()">Update Password</button>
+        <span id="pwSaveStatus" style="font-size:12px;color:var(--muted);"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- DEDICATED DEVICES & INGESTION POLICY PAGE (/adminnn/devices) -->
 <div class="devices-page" id="page-devices">
+  <div class="policy-card">
+    <div class="policy-master-row">
+      <div>
+        <div style="font-size:14px;font-weight:700;color:#fff;">Storage Overview &amp; Bulk Cleanup</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px;" class="storage-stat">
+          Total: <strong id="devTotAll" style="color:#fff;">0 B</strong> ·
+          Screenshots: <span id="devTotShots" style="color:var(--blue);">0 B</span> ·
+          Thumbnails: <span id="devTotThumbs" style="color:var(--purple);">0 B</span> ·
+          Stats Files: <span id="devTotStats" style="color:var(--teal);">0 B</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span id="clearAllStatus" style="font-size:11.5px;color:var(--muted);"></span>
+        <button class="btn btn-danger" onclick="clearAllDevices('stats')">🗑 Clear All Users' Stats</button>
+        <button class="btn btn-danger" onclick="clearAllDevices('screenshots')">🗑 Clear All Users' Screenshots</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="policy-card">
+    <div class="policy-master-row">
+      <div>
+        <div style="font-size:14px;font-weight:700;color:#fff;">Data &amp; Screenshot Retention (Global Defaults)</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:2px;">Set how many days to keep stats history and screenshots/thumbnails by default. You can also override either value per device below.</div>
+      </div>
+      <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;">
+        <div class="shot-field">
+          <label>Keep Stats (days)</label>
+          <input type="number" id="glbRetStatsDays" min="1" max="3650" value="365">
+        </div>
+        <div class="shot-field">
+          <label>Keep Screenshots (days)</label>
+          <input type="number" id="glbRetShotsDays" min="1" max="365" value="7">
+        </div>
+        <button class="btn btn-primary" onclick="saveGlobalRetention()">Save Default Retention</button>
+        <span id="retSaveStatus" style="font-size:11.5px;color:var(--muted);"></span>
+      </div>
+    </div>
+  </div>
+
   <div class="policy-card">
     <div class="policy-master-row">
       <div>
@@ -1588,6 +2445,8 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
           <th>Device / Installer User</th>
           <th>Windows User &amp; Machine</th>
           <th>Last Connected / IP</th>
+          <th>Storage Usage</th>
+          <th>Retention (Stats · Shots)</th>
           <th>Effective Status</th>
           <th>Mode</th>
           <th>Accept Data</th>
@@ -1724,8 +2583,8 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div id="tab-shots" style="display:none;">
       <div class="card" style="margin-bottom:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
-          <span class="card-title" style="color:var(--teal);margin:0;">SCREENSHOT CAPTURE &amp; RETENTION SETTINGS</span>
-          <span id="shotSettingsStatus" style="font-size:11.5px;color:var(--muted);">Applies globally to connected clients on next sync/upload</span>
+          <span class="card-title" style="color:var(--teal);margin:0;">SCREENSHOT CAPTURE SETTINGS</span>
+          <span id="shotSettingsStatus" style="font-size:11.5px;color:var(--muted);">Applies globally to connected clients on next sync/upload (Retention moved to Devices page)</span>
         </div>
         <div class="shot-settings">
           <div class="shot-field">
@@ -1735,10 +2594,6 @@ ADMIN_DASHBOARD_HTML = r"""<!DOCTYPE html>
           <div class="shot-field">
             <label>JPEG Quality (%)</label>
             <input type="number" id="cfgShotQuality" min="5" max="100" value="30">
-          </div>
-          <div class="shot-field">
-            <label>Retention Period (days)</label>
-            <input type="number" id="cfgShotRetention" min="1" max="365" value="7">
           </div>
           <button class="btn btn-primary" onclick="saveScreenshotSettings()">Save Settings</button>
           <button class="btn" onclick="loadScreenshots(true)">↻ Refresh Images</button>
@@ -1813,27 +2668,36 @@ let currentDeviceId = null;
 let currentData = null;
 let allDevicesList = [];
 let globalPolicy = { acceptData: true, acceptTracking: true, acceptScreenshots: true };
-let currentPage = window.location.pathname.includes('/devices') ? 'devices' : 'dashboard';
+let retentionDefaults = { statsRetentionDays: 365, screenshotRetentionDays: 7 };
+let storageTotals = { screenshotsBytes: 0, thumbsBytes: 0, statsBytes: 0, totalBytes: 0 };
+let currentPage = window.location.pathname.includes('/settings') ? 'settings' : (window.location.pathname.includes('/devices') ? 'devices' : 'dashboard');
 let currentActiveTab = 'mk';
 let currentShots = [];
 let currentShotIndex = -1;
+let pendingLogoDataUrl = null;
+let pendingFaviconDataUrl = null;
 
 function switchPage(page) {
   currentPage = page;
   const isDevs = page === 'devices';
-  document.getElementById('navDashBtn').classList.toggle('active', !isDevs);
+  const isSet = page === 'settings';
+  const isDash = !isDevs && !isSet;
+  document.getElementById('navDashBtn').classList.toggle('active', isDash);
   document.getElementById('navDevsBtn').classList.toggle('active', isDevs);
+  document.getElementById('navSettingsBtn').classList.toggle('active', isSet);
   document.getElementById('page-devices').style.display = isDevs ? 'block' : 'none';
-  document.getElementById('deviceSelect').style.display = isDevs ? 'none' : 'inline-block';
+  document.getElementById('page-settings').style.display = isSet ? 'block' : 'none';
+  document.getElementById('deviceSelect').style.display = isDash ? 'inline-block' : 'none';
   const hasDevices = allDevicesList.length > 0;
-  document.getElementById('userBanner').style.display = (!isDevs && hasDevices) ? 'grid' : 'none';
-  document.getElementById('mainWorkspace').style.display = (!isDevs && hasDevices) ? 'grid' : 'none';
-  document.getElementById('emptyState').style.display = (!isDevs && !hasDevices) ? 'block' : 'none';
+  document.getElementById('userBanner').style.display = (isDash && hasDevices) ? 'grid' : 'none';
+  document.getElementById('mainWorkspace').style.display = (isDash && hasDevices) ? 'grid' : 'none';
+  document.getElementById('emptyState').style.display = (isDash && !hasDevices) ? 'block' : 'none';
   try {
-    const targetUrl = isDevs ? '/adminnn/devices' : '/adminnn';
+    const targetUrl = isSet ? '/adminnn/settings' : (isDevs ? '/adminnn/devices' : '/adminnn');
     if (window.location.pathname !== targetUrl) history.replaceState(null, '', targetUrl);
   } catch (e) {}
   if (isDevs) renderDevicesTable();
+  if (isSet) loadBrandingSettings();
 }
 
 function renderGlobalPolicyUi() {
@@ -1844,6 +2708,20 @@ function renderGlobalPolicyUi() {
   document.getElementById('glbAcceptTracking').disabled = !m;
   document.getElementById('glbAcceptScreenshots').disabled = !m;
   document.getElementById('glbSubToggles').classList.toggle('disabled', !m);
+}
+
+function renderStorageTotalsUi() {
+  document.getElementById('devTotAll').textContent = fmtBytes(storageTotals.totalBytes || 0);
+  document.getElementById('devTotShots').textContent = fmtBytes(storageTotals.screenshotsBytes || 0);
+  document.getElementById('devTotThumbs').textContent = fmtBytes(storageTotals.thumbsBytes || 0);
+  document.getElementById('devTotStats').textContent = fmtBytes(storageTotals.statsBytes || 0);
+  const active = document.activeElement;
+  if (!active || active.id !== 'glbRetStatsDays') {
+    document.getElementById('glbRetStatsDays').value = retentionDefaults.statsRetentionDays ?? 365;
+  }
+  if (!active || active.id !== 'glbRetShotsDays') {
+    document.getElementById('glbRetShotsDays').value = retentionDefaults.screenshotRetentionDays ?? 7;
+  }
 }
 
 async function saveGlobalPolicy() {
@@ -1865,13 +2743,42 @@ async function saveGlobalPolicy() {
   }
 }
 
+async function saveGlobalRetention() {
+  const statsDays = Math.max(1, Math.min(3650, parseInt(document.getElementById('glbRetStatsDays').value, 10) || 365));
+  const shotsDays = Math.max(1, Math.min(365, parseInt(document.getElementById('glbRetShotsDays').value, 10) || 7));
+  const stEl = document.getElementById('retSaveStatus');
+  stEl.textContent = 'Saving & pruning...';
+  stEl.style.color = 'var(--muted)';
+  const res = await fetch('/adminnn/api/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ statsRetentionDays: statsDays, screenshotRetentionDays: shotsDays })
+  });
+  if (res.ok) {
+    const d = await res.json();
+    retentionDefaults = { statsRetentionDays: d.statsRetentionDays, screenshotRetentionDays: d.screenshotRetentionDays };
+    stEl.style.color = 'var(--teal)';
+    stEl.textContent = `✓ Saved (Stats: ${d.statsRetentionDays}d · Shots: ${d.screenshotRetentionDays}d · Pruned ${d.pruned || 0} imgs, ${d.prunedStatsDays || 0} stat days)`;
+    await loadDevices();
+  } else {
+    stEl.style.color = '#f87171';
+    stEl.textContent = 'Failed to save retention';
+  }
+}
+
 function renderDevicesTable() {
-  const tbody = document.getElementById('devicesPolicyTbody');
-  if (!allDevicesList.length) {
-    tbody.innerHTML = '<tr><td colspan="8" style="color:var(--muted);padding:24px;text-align:center;">No devices registered yet. Devices register automatically on first startup or sync.</td></tr>';
+  const active = document.activeElement;
+  if (active && active.tagName === 'INPUT' && document.getElementById('page-devices').contains(active)) {
     return;
   }
-  tbody.innerHTML = allDevicesList.map(d => {
+  const tbody = document.getElementById('devicesPolicyTbody');
+  if (!allDevicesList.length) {
+    tbody.innerHTML = '<tr><td colspan="10" style="color:var(--muted);padding:24px;text-align:center;">No devices registered yet. Devices register automatically on first startup or sync.</td></tr>';
+    return;
+  }
+  const defStats = retentionDefaults.statsRetentionDays ?? 365;
+  const defShots = retentionDefaults.screenshotRetentionDays ?? 7;
+  tbody.innerHTML = allDevicesList.map((d, idx) => {
     const fullName = [d.first_name, d.last_name].filter(Boolean).join(' ');
     const isCustom = d.policy_mode === 'custom';
     const effData = !!d.effective_accept_data;
@@ -1881,6 +2788,16 @@ function renderDevicesTable() {
     if (effTrack && effShots) statusBadge = '<span class="badge badge-ok">Tracking + Screenshots</span>';
     else if (effTrack) statusBadge = '<span class="badge badge-warn">Tracking Only</span>';
     else if (effShots) statusBadge = '<span class="badge badge-warn">Screenshots Only</span>';
+
+    const st = d.storage || {};
+    const sShots = Number(st.screenshotsBytes || 0);
+    const sThumbs = Number(st.thumbsBytes || 0);
+    const sStats = Number(st.statsBytes || 0);
+    const sTot = Number(st.totalBytes || (sShots + sThumbs + sStats));
+
+    const rStats = d.stats_retention_days != null ? d.stats_retention_days : '';
+    const rShots = d.screenshot_retention_days != null ? d.screenshot_retention_days : '';
+    const hasCustomRet = rStats !== '' || rShots !== '';
 
     const lastStr = d.last_synced_at ? new Date(d.last_synced_at).toLocaleString() : 'Never';
     const subDisabled = !effData;
@@ -1896,6 +2813,19 @@ function renderDevicesTable() {
       <td>
         <div style="font-size:11.5px;">${esc(lastStr)}</div>
         <div style="font-size:10.5px;color:var(--subtle);">${esc(d.client_ip || '-')} · ${Number(d.screenshot_count||0)} imgs</div>
+      </td>
+      <td class="storage-stat">
+        <div style="font-weight:700;color:#fff;">${fmtBytes(sTot)}</div>
+        <div style="font-size:10.5px;color:var(--muted);">Shots: ${fmtBytes(sShots)} · Thumbs: ${fmtBytes(sThumbs)}</div>
+        <div style="font-size:10.5px;color:var(--teal);">Stats: ${fmtBytes(sStats)}</div>
+      </td>
+      <td>
+        <div class="ret-mini">
+          <input id="retStats_${idx}" type="number" min="1" max="3650" value="${esc(rStats)}" placeholder="${defStats}d (S)" title="Stats retention days (blank = ${defStats}d default)">
+          <input id="retShots_${idx}" type="number" min="1" max="365" value="${esc(rShots)}" placeholder="${defShots}d (P)" title="Screenshots retention days (blank = ${defShots}d default)">
+          <button class="btn" style="padding:4px 8px;" onclick="saveDeviceRetention('${esc(d.device_id)}', ${idx})">Save</button>
+          ${hasCustomRet ? `<button class="btn" style="padding:4px 7px;" title="Reset to global default" onclick="resetDeviceRetention('${esc(d.device_id)}')">↺</button>` : ''}
+        </div>
       </td>
       <td>${statusBadge}</td>
       <td>
@@ -1923,13 +2853,70 @@ function renderDevicesTable() {
         </div>
       </td>
       <td>
-        <div style="display:flex;gap:6px;">
+        <div style="display:flex;gap:5px;flex-wrap:wrap;">
           <button class="btn" onclick="openDeviceFromList('${esc(d.device_id)}')">View</button>
-          <button class="btn btn-danger" onclick="deleteDeviceById('${esc(d.device_id)}')">🗑</button>
+          <button class="btn btn-danger" style="padding:5px 8px;" ${sStats===0?'disabled':''} onclick="clearDeviceData('${esc(d.device_id)}','stats')">Clear Stats</button>
+          <button class="btn btn-danger" style="padding:5px 8px;" ${(sShots+sThumbs)===0?'disabled':''} onclick="clearDeviceData('${esc(d.device_id)}','screenshots')">Clear Shots</button>
+          <button class="btn btn-danger" onclick="deleteDeviceById('${esc(d.device_id)}')" title="Remove user completely">🗑</button>
         </div>
       </td>
     </tr>`;
   }).join('');
+}
+
+async function saveDeviceRetention(id, idx) {
+  const sEl = document.getElementById('retStats_' + idx);
+  const pEl = document.getElementById('retShots_' + idx);
+  const sVal = sEl && sEl.value.trim() ? parseInt(sEl.value.trim(), 10) : null;
+  const pVal = pEl && pEl.value.trim() ? parseInt(pEl.value.trim(), 10) : null;
+  await fetch('/adminnn/api/device/' + encodeURIComponent(id) + '/retention', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ statsRetentionDays: sVal, screenshotRetentionDays: pVal })
+  });
+  await loadDevices();
+}
+
+async function resetDeviceRetention(id) {
+  await fetch('/adminnn/api/device/' + encodeURIComponent(id) + '/retention', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ statsRetentionDays: null, screenshotRetentionDays: null })
+  });
+  await loadDevices();
+}
+
+async function clearDeviceData(id, target) {
+  const label = target === 'stats' ? 'stats data' : 'screenshots & thumbnails';
+  if (!confirm(`Clear all stored ${label} for this device to free storage?`)) return;
+  const res = await fetch('/adminnn/api/device/' + encodeURIComponent(id) + '/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target })
+  });
+  if (res.ok) {
+    const d = await res.json();
+    document.getElementById('clearAllStatus').textContent = `✓ Freed ${fmtBytes(d.freedBytes || 0)}`;
+  }
+  await loadDevices();
+}
+
+async function clearAllDevices(target) {
+  const label = target === 'stats' ? "ALL users' stats files" : "ALL users' screenshots & thumbnails";
+  if (!confirm(`Delete ${label} across every device? This frees storage and cannot be undone.`)) return;
+  const stEl = document.getElementById('clearAllStatus');
+  stEl.textContent = 'Clearing...';
+  const res = await fetch('/adminnn/api/devices/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target })
+  });
+  if (res.ok) {
+    const d = await res.json();
+    stEl.style.color = 'var(--teal)';
+    stEl.textContent = `✓ Freed ${fmtBytes(d.freedBytes || 0)}`;
+  }
+  await loadDevices();
 }
 
 async function onDeviceModeChange(id, mode) {
@@ -1978,10 +2965,127 @@ async function openDeviceFromList(id) {
 }
 
 async function deleteDeviceById(id) {
-  if (!confirm('Remove this user record and screenshots from the admin panel?')) return;
+  if (!confirm('Remove this user record, stats data, and screenshots from the admin panel?')) return;
   await fetch('/adminnn/api/device/' + encodeURIComponent(id), { method: 'DELETE' });
   if (currentDeviceId === id) currentDeviceId = null;
   await loadDevices();
+}
+
+function previewUploadFile(inputId, previewImgId) {
+  const inp = document.getElementById(inputId);
+  if (!inp || !inp.files || !inp.files[0]) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    const url = String(e.target.result || '');
+    document.getElementById(previewImgId).src = url;
+    if (inputId === 'setLogoFile') pendingLogoDataUrl = url;
+    if (inputId === 'setFaviconFile') pendingFaviconDataUrl = url;
+  };
+  reader.readAsDataURL(inp.files[0]);
+}
+
+function applyBrandingDom(b) {
+  if (!b) return;
+  document.getElementById('topBrandName').textContent = b.companyName;
+  document.getElementById('topBrandLogo').src = b.logoUrl;
+  document.getElementById('setLogoPreview').src = b.logoUrl;
+  document.getElementById('setFaviconPreview').src = b.faviconUrl;
+  document.getElementById('siteFavicon').href = b.faviconUrl;
+  document.title = b.companyName + ' — Admin Dashboard';
+  const nameInp = document.getElementById('setCompanyName');
+  if (nameInp && document.activeElement !== nameInp) nameInp.value = b.companyName;
+}
+
+async function loadBrandingSettings() {
+  try {
+    const res = await fetch('/adminnn/api/settings/branding');
+    if (!res.ok) return;
+    const b = await res.json();
+    pendingLogoDataUrl = null;
+    pendingFaviconDataUrl = null;
+    applyBrandingDom(b);
+  } catch (e) {}
+}
+
+async function saveBrandingSettings() {
+  const stEl = document.getElementById('brandingSaveStatus');
+  stEl.style.color = 'var(--muted)';
+  stEl.textContent = 'Saving branding...';
+  const payload = {
+    companyName: (document.getElementById('setCompanyName').value || '').trim() || 'nolymbs'
+  };
+  if (pendingLogoDataUrl) payload.logoDataUrl = pendingLogoDataUrl;
+  if (pendingFaviconDataUrl) payload.faviconDataUrl = pendingFaviconDataUrl;
+  try {
+    const res = await fetch('/adminnn/api/settings/branding', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      stEl.style.color = '#f87171';
+      stEl.textContent = d.detail || ('Failed (HTTP ' + res.status + ')');
+      return;
+    }
+    pendingLogoDataUrl = null;
+    pendingFaviconDataUrl = null;
+    document.getElementById('setLogoFile').value = '';
+    document.getElementById('setFaviconFile').value = '';
+    applyBrandingDom(d);
+    stEl.style.color = 'var(--teal)';
+    stEl.textContent = '✓ Branding saved & applied';
+  } catch (e) {
+    stEl.style.color = '#f87171';
+    stEl.textContent = 'Error saving branding';
+  }
+}
+
+async function resetBrandingAsset(kind) {
+  const payload = kind === 'logo' ? { resetLogo: true } : { resetFavicon: true };
+  const res = await fetch('/adminnn/api/settings/branding', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (res.ok) {
+    const d = await res.json();
+    if (kind === 'logo') { pendingLogoDataUrl = null; document.getElementById('setLogoFile').value = ''; }
+    if (kind === 'favicon') { pendingFaviconDataUrl = null; document.getElementById('setFaviconFile').value = ''; }
+    applyBrandingDom(d);
+    document.getElementById('brandingSaveStatus').style.color = 'var(--teal)';
+    document.getElementById('brandingSaveStatus').textContent = `✓ Reset ${kind} to default`;
+  }
+}
+
+async function changeAdminPassword() {
+  const cur = document.getElementById('setCurPw').value;
+  const nw = document.getElementById('setNewPw').value;
+  const cf = document.getElementById('setConfirmPw').value;
+  const stEl = document.getElementById('pwSaveStatus');
+  stEl.style.color = 'var(--muted)';
+  stEl.textContent = 'Updating...';
+  try {
+    const res = await fetch('/adminnn/api/settings/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword: cur, newPassword: nw, confirmPassword: cf })
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      stEl.style.color = '#f87171';
+      stEl.textContent = d.detail || ('Failed (HTTP ' + res.status + ')');
+      return;
+    }
+    document.getElementById('setCurPw').value = '';
+    document.getElementById('setNewPw').value = '';
+    document.getElementById('setConfirmPw').value = '';
+    stEl.style.color = 'var(--teal)';
+    stEl.textContent = '✓ Password updated persistently';
+  } catch (e) {
+    stEl.style.color = '#f87171';
+    stEl.textContent = 'Error updating password';
+  }
 }
 
 function switchTab(name, btn) {
@@ -2062,6 +3166,9 @@ async function loadDevices() {
     globalPolicy = data.globalPolicy;
     renderGlobalPolicyUi();
   }
+  if (data.retentionDefaults) retentionDefaults = data.retentionDefaults;
+  if (data.storageTotals) storageTotals = data.storageTotals;
+  renderStorageTotalsUi();
   document.getElementById('navDevCount').textContent = devices.length;
 
   if (devices.length === 0) {
@@ -2403,14 +3510,12 @@ async function loadScreenshotSettings() {
     const cfg = await res.json();
     document.getElementById('cfgShotInterval').value = cfg.screenshotIntervalMinutes ?? 5;
     document.getElementById('cfgShotQuality').value = cfg.screenshotQuality ?? 30;
-    document.getElementById('cfgShotRetention').value = cfg.screenshotRetentionDays ?? 7;
   } catch (e) {}
 }
 
 async function saveScreenshotSettings() {
   const interval = Math.max(1, Math.min(1440, parseInt(document.getElementById('cfgShotInterval').value, 10) || 5));
   const quality = Math.max(5, Math.min(100, parseInt(document.getElementById('cfgShotQuality').value, 10) || 30));
-  const retention = Math.max(1, Math.min(365, parseInt(document.getElementById('cfgShotRetention').value, 10) || 7));
   const statusEl = document.getElementById('shotSettingsStatus');
   statusEl.textContent = 'Saving...';
   try {
@@ -2419,8 +3524,7 @@ async function saveScreenshotSettings() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         screenshotIntervalMinutes: interval,
-        screenshotQuality: quality,
-        screenshotRetentionDays: retention
+        screenshotQuality: quality
       })
     });
     if (!res.ok) {
@@ -2431,9 +3535,8 @@ async function saveScreenshotSettings() {
     const saved = await res.json();
     document.getElementById('cfgShotInterval').value = saved.screenshotIntervalMinutes;
     document.getElementById('cfgShotQuality').value = saved.screenshotQuality;
-    document.getElementById('cfgShotRetention').value = saved.screenshotRetentionDays;
     statusEl.style.color = 'var(--teal)';
-    statusEl.textContent = `✓ Saved (Every ${saved.screenshotIntervalMinutes}m · ${saved.screenshotQuality}% JPG · Retain ${saved.screenshotRetentionDays}d${saved.pruned ? ' · Pruned ' + saved.pruned : ''})`;
+    statusEl.textContent = `✓ Saved (Every ${saved.screenshotIntervalMinutes}m · ${saved.screenshotQuality}% JPG)`;
     if (currentActiveTab === 'shots') await loadScreenshots(false);
   } catch (e) {
     statusEl.style.color = '#f87171';
@@ -2542,6 +3645,7 @@ document.addEventListener('keydown', e => {
 loadDevices();
 loadScreenshotSettings();
 setInterval(() => {
+  if (currentPage === 'settings') return;
   if (currentPage === 'devices') {
     loadDevices();
   } else if (currentDeviceId) {
